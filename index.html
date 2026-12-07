@@ -48,7 +48,7 @@
         <h2 class="row-title">Terminés</h2>
         <div id="doneRow" class="row"></div>
       </section>
-      <section id="allSection" hidden>
+      <section id="toReadSection" hidden>
         <h2 class="row-title">À lire</h2>
         <div id="grid" class="grid"></div>
       </section>
@@ -80,8 +80,8 @@
 
       <div class="or"><span>ou</span></div>
 
-      <form id="urlForm" class="url-form">
-        <input id="urlInput" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Coller le lien d'un PDF">
+      <form id="urlForm" class="url-form" novalidate>
+        <input id="urlInput" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Coller le lien d'un PDF">
         <button class="btn-accent" type="submit">Importer</button>
       </form>
       <p class="hint">Le lien doit mener directement à un fichier PDF.</p>

@@ -1,5 +1,5 @@
 // Keeps the app working offline. Bump VERSION after each update.
-const VERSION = 'v11';
+const VERSION = 'v12';
 const CACHE = `bibliotheque-${VERSION}`;
 const FILES = [
   './',

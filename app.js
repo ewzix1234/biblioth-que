@@ -28,19 +28,19 @@ async function renderLibrary() {
   const done = books.filter((b) => b.finished).sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0));
   const toRead = books.filter((b) => !b.finished && !isReading(b)).sort((a, b) => b.addedAt - a.addedAt);
 
-  fill('reading', reading, 'resume');
-  fill('all', toRead, 'plain');
-  fill('done', done, 'done');
+  fill('reading', $('#readingRow'), reading, { resume: true });
+  fill('toRead', $('#grid'), toRead);
+  fill('done', $('#doneRow'), done);
   $('#empty').hidden = books.length > 0;
 }
 
-function fill(name, books, kind) {
-  const box = name === 'all' ? $('#grid') : $(`#${name}Row`);
-  box.replaceChildren(...books.map((b) => bookCard(b, kind)));
+// Fills one row of the library and hides it when empty.
+function fill(name, box, books, { resume = false } = {}) {
+  box.replaceChildren(...books.map((b) => bookCard(b, resume)));
   $(`#${name}Section`).hidden = books.length === 0;
 }
 
-function bookCard(book, kind) {
+function bookCard(book, withResume) {
   if (!coverUrls.has(book.id) && book.cover) coverUrls.set(book.id, URL.createObjectURL(book.cover));
   const card = document.createElement('button');
   card.type = 'button';
@@ -69,7 +69,7 @@ function bookCard(book, kind) {
 
   card.append(cover);
 
-  if (kind === 'resume') {
+  if (withResume) {
     const resume = document.createElement('span'); // the whole card is the button
     resume.className = 'resume-btn';
     resume.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/></svg><span>Reprendre</span>';
@@ -247,9 +247,13 @@ $('#urlForm').addEventListener('submit', async (e) => {
   if (!raw) return;
   let url;
   try {
+    if (/\s/.test(raw)) throw new Error('space');
     url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    // A real address has a domain with a dot (or is a local address).
+    if (!/\./.test(url.hostname) && url.hostname !== 'localhost') throw new Error('host');
   } catch {
-    return fail("Ce lien n'est pas valide. Vérifie qu'il est complet.");
+    hideAdd();
+    return fail("Ce lien n'est pas valide. Vérifie qu'il est complet (il commence souvent par https://).");
   }
   hideAdd();
   try {
@@ -268,7 +272,7 @@ async function download(url) {
   try {
     res = await fetch(url, { mode: 'cors', credentials: 'omit' });
   } catch {
-    throw new Error("Impossible de récupérer ce lien. Soit tu n'as pas internet, soit ce site ne permet pas le téléchargement depuis une autre appli. Télécharge le PDF sur ton appareil, puis utilise « Choisir des PDF ».");
+    throw new Error("Impossible de récupérer ce lien. Soit tu n'as pas internet, soit ce site ne permet pas le téléchargement depuis une autre appli. Télécharge le PDF sur ton appareil, puis utilise « Choisir des PDF ou des images ».");
   }
   if (!res.ok) throw new Error(`Le site a refusé l'accès (erreur ${res.status}). Vérifie le lien.`);
 
@@ -388,7 +392,12 @@ $('#toastClose').addEventListener('click', () => { toast.hidden = true; });
 const readerEl = $('#reader');
 const canvas = $('#pageCanvas');
 const slider = $('#pageSlider');
-const state = { book: null, pdf: null, images: null, page: 1, tasks: [], token: 0 };
+// Open book: its info, its content (PDF or list of images), the page shown,
+// running PDF renders, and which pages are shown together (groupOf).
+const state = {
+  book: null, pdf: null, loading: null, images: null, page: 1,
+  tasks: [], token: 0, groupOf: [], groupKey: null,
+};
 
 async function openReader(id) {
   const book = await db.getBook(id);
@@ -413,7 +422,7 @@ async function openReader(id) {
       state.loading = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
       state.pdf = await state.loading.promise;
     } catch {
-      closeReader();
+      history.back(); // closes the reader (and removes the history step it added)
       return fail("Ce PDF n'a pas pu être ouvert.");
     }
   }
