@@ -1,0 +1,88 @@
+// Local storage of the library in IndexedDB (stays on this device).
+// "books" holds the info of each book (title, cover, page reached...),
+// "files" holds the PDF itself, keyed by the same id.
+
+const DB_NAME = 'bibliotheque';
+const DB_VERSION = 1;
+let dbPromise;
+
+function open() {
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      const r = indexedDB.open(DB_NAME, DB_VERSION);
+      r.onupgradeneeded = () => {
+        const db = r.result;
+        if (!db.objectStoreNames.contains('books')) db.createObjectStore('books', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('files')) db.createObjectStore('files');
+      };
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  }
+  return dbPromise;
+}
+
+const result = (req) => new Promise((resolve, reject) => {
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = () => reject(req.error);
+});
+
+const finished = (tx) => new Promise((resolve, reject) => {
+  tx.oncomplete = () => resolve();
+  tx.onerror = tx.onabort = () => reject(tx.error || new Error('Transaction annulée'));
+});
+
+export async function allBooks() {
+  const db = await open();
+  return result(db.transaction('books').objectStore('books').getAll());
+}
+
+export async function getBook(id) {
+  const db = await open();
+  return result(db.transaction('books').objectStore('books').get(id));
+}
+
+export async function getFile(id) {
+  const db = await open();
+  return result(db.transaction('files').objectStore('files').get(id));
+}
+
+// Book info and PDF are written in one transaction: either both are saved or neither.
+export async function addBook(book, pdfBlob) {
+  const db = await open();
+  const tx = db.transaction(['books', 'files'], 'readwrite');
+  tx.objectStore('files').put(pdfBlob, book.id);
+  tx.objectStore('books').put(book);
+  return finished(tx);
+}
+
+// Fields shared between devices by the sync (see sync.js).
+export const SYNCED_FIELDS = ['title', 'page', 'finished', 'finishedAt', 'lastReadAt', 'rtl'];
+const listeners = new Set();
+export const onSyncedChange = (fn) => listeners.add(fn);
+
+// `fromSync` = the change comes from another device: keep its date, don't announce it.
+export async function updateBook(id, patch, { fromSync = false } = {}) {
+  const synced = SYNCED_FIELDS.some((f) => f in patch);
+  if (synced && !fromSync) patch = { ...patch, updatedAt: Date.now() };
+  await write(id, patch);
+  if (synced && !fromSync) listeners.forEach((fn) => fn());
+}
+
+async function write(id, patch) {
+  const db = await open();
+  const tx = db.transaction('books', 'readwrite');
+  const store = tx.objectStore('books');
+  const get = store.get(id);
+  get.onsuccess = () => { if (get.result) store.put({ ...get.result, ...patch }); };
+  return finished(tx);
+}
+
+// Ask the browser not to clear our data when space runs low.
+export async function askPersistentStorage() {
+  try {
+    if (navigator.storage?.persist && !(await navigator.storage.persisted())) {
+      await navigator.storage.persist();
+    }
+  } catch { /* not supported: nothing to do */ }
+}

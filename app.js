@@ -1,0 +1,775 @@
+import * as pdfjs from './vendor/pdf.min.mjs';
+import * as db from './db.js';
+import { analyze, groupPages } from './spreads.js';
+import { sync, syncNow, connect, disconnect, fingerprint } from './sync.js';
+
+pdfjs.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs', import.meta.url).href;
+
+const $ = (sel) => document.querySelector(sel);
+const coverUrls = new Map(); // book id -> object URL of its cover
+
+/* ================= Theme ================= */
+
+$('#themeBtn').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  document.querySelector('meta[name=theme-color]').content = next === 'dark' ? '#0e0e10' : '#f5f5f7';
+  try { localStorage.setItem('theme', next); } catch {}
+});
+
+/* ================= Library ================= */
+
+// A book is "in progress" once opened and not finished.
+const isReading = (b) => !b.finished && (b.page > 1 || b.lastReadAt > 0);
+
+async function renderLibrary() {
+  const books = await db.allBooks();
+  const reading = books.filter(isReading).sort((a, b) => b.lastReadAt - a.lastReadAt);
+  const done = books.filter((b) => b.finished).sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0));
+  const toRead = books.filter((b) => !b.finished && !isReading(b)).sort((a, b) => b.addedAt - a.addedAt);
+
+  fill('reading', reading, 'resume');
+  fill('all', toRead, 'plain');
+  fill('done', done, 'done');
+  $('#empty').hidden = books.length > 0;
+}
+
+function fill(name, books, kind) {
+  const box = name === 'all' ? $('#grid') : $(`#${name}Row`);
+  box.replaceChildren(...books.map((b) => bookCard(b, kind)));
+  $(`#${name}Section`).hidden = books.length === 0;
+}
+
+function bookCard(book, kind) {
+  if (!coverUrls.has(book.id) && book.cover) coverUrls.set(book.id, URL.createObjectURL(book.cover));
+  const card = document.createElement('button');
+  card.type = 'button';
+  card.className = 'card';
+  card.dataset.id = book.id;
+  const pct = book.pages > 1 ? Math.round(((book.page || 1) - 1) / (book.pages - 1) * 100) : 100;
+
+  const cover = document.createElement('div');
+  cover.className = 'cover';
+  const img = document.createElement('img');
+  img.alt = '';
+  img.src = coverUrls.get(book.id) || '';
+  cover.append(img);
+
+  if (book.finished) {
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = 'Terminé';
+    cover.append(badge);
+  } else if (isReading(book)) {
+    const bar = document.createElement('div');
+    bar.className = 'progress';
+    bar.innerHTML = `<span style="width:${pct}%"></span>`;
+    cover.append(bar);
+  }
+
+  card.append(cover);
+
+  if (kind === 'resume') {
+    const resume = document.createElement('span'); // the whole card is the button
+    resume.className = 'resume-btn';
+    resume.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/></svg><span>Reprendre</span>';
+    cover.append(resume);
+  }
+
+  const title = document.createElement('p');
+  title.className = 'card-title';
+  title.textContent = book.title;
+  const sub = document.createElement('p');
+  sub.className = 'card-sub';
+  sub.textContent = book.finished ? `Lu · ${book.pages} pages`
+    : isReading(book) ? `Page ${book.page} / ${book.pages}` : `${book.pages} pages`;
+
+  card.append(title, sub);
+  return card;
+}
+
+$('.content').addEventListener('click', (e) => {
+  const card = e.target.closest('.card');
+  if (card) openReader(card.dataset.id);
+});
+
+/* ================= Add dialog ================= */
+
+const addDialog = $('#addDialog');
+function showAdd() { addDialog.hidden = false; }
+function hideAdd() { addDialog.hidden = true; $('#urlInput').value = ''; }
+
+$('#addBtn').addEventListener('click', showAdd);
+document.addEventListener('click', (e) => {
+  const action = e.target.closest('[data-action]')?.dataset.action;
+  if (action === 'add') showAdd();
+  if (action === 'close-add') hideAdd();
+});
+
+const IMAGE_RE = /\.(jpe?g|png|webp|gif|avif|bmp)$/i;
+const isImage = (f) => IMAGE_RE.test(f.name) || /^image\//.test(f.type);
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+// iPhone/iPad cannot pick a whole folder: hide that button there.
+if (isIOS || !('webkitdirectory' in document.createElement('input'))) {
+  $('#dirBtn').hidden = true;
+  $('#fileBtnHint').textContent = 'Pour un manga : ouvre son dossier et sélectionne toutes les images';
+}
+
+// PDFs and images picked one by one. Each PDF = one book; all images together = one book.
+$('#fileInput').addEventListener('change', async (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  hideAdd();
+  const pdfs = files.filter((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
+  const images = files.filter(isImage);
+  if (!pdfs.length && !images.length) return fail("Aucun PDF ni aucune image dans ta sélection.");
+  const jobs = pdfs.length + (images.length ? 1 : 0);
+  let n = 0;
+  for (const f of pdfs) {
+    const label = jobs > 1 ? `(${++n}/${jobs}) ` : '';
+    try {
+      progress(`${label}Lecture de « ${f.name} »…`, 0.1);
+      await importPdf(new Uint8Array(await f.arrayBuffer()), f.name, label);
+    } catch (err) {
+      return fail(`${label}« ${f.name} » n'a pas été ajouté. ${err.message}`);
+    }
+  }
+  if (images.length) {
+    const label = jobs > 1 ? `(${++n}/${jobs}) ` : '';
+    try {
+      // Loose images carry no folder name: suggest one and let the user confirm it.
+      const guess = guessTitle(images);
+      const title = cleanTitle(prompt('Nom de ce tome :', guess === 'Sans titre' ? '' : guess) || '') || guess;
+      await importImages(images, title, label);
+    } catch (err) {
+      return fail(`${label}Les images n'ont pas été ajoutées. ${err.message}`);
+    }
+  }
+  done(jobs > 1 ? `${jobs} lectures ajoutées.` : 'Lecture ajoutée.');
+});
+
+// A whole folder (Mac/PC): one book, named after the folder.
+$('#dirInput').addEventListener('change', async (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  hideAdd();
+  const folder = cleanTitle((files[0].webkitRelativePath || '').split('/')[0]) || 'Sans titre';
+  try {
+    await importImages(files.filter(isImage), folder);
+    done('Lecture ajoutée.');
+  } catch (err) {
+    fail(`« ${folder} » n'a pas été ajouté. ${err.message}`);
+  }
+});
+
+// Title for loose images: the file name without its page number, e.g. "OnePiece_T24_001.jpg" -> "OnePiece T24".
+function guessTitle(files) {
+  const folder = (files[0].webkitRelativePath || '').split('/')[0];
+  if (folder) return cleanTitle(folder) || 'Sans titre';
+  const name = files[0].name.replace(IMAGE_RE, '').replace(/[\s_\-.]*(p|page)?\d+$/i, '');
+  return cleanTitle(name) || 'Sans titre';
+}
+
+// "Blue_Lock - Tome 19 [FR] (scan)" -> "Blue Lock Tome 19"
+function cleanTitle(raw) {
+  const t = String(raw)
+    .replace(/\.(pdf|cbz|zip)$/i, '')
+    .replace(/\[[^\]]*\]|\([^)]*\)|\{[^}]*\}/g, ' ') // [FR], (scan), {v2}...
+    .replace(/[_.]+/g, ' ')
+    .replace(/(^|\s)-+|-+(?=\s|$)/g, ' ') // " - " separators, dashes around words
+    .replace(/\s+/g, ' ')
+    .trim();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+// Sorts like a human: "2.jpg" before "10.jpg", "Chapitre 2/…" before "Chapitre 10/…".
+const collator = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
+const pathOf = (f) => f.webkitRelativePath || f.name;
+
+async function importImages(files, title, label = '') {
+  if (!files.length) throw new Error("Aucune image trouvée (formats acceptés : JPG, PNG, WEBP, GIF, AVIF).");
+  files = [...files].sort((a, b) => collator.compare(pathOf(a), pathOf(b)));
+
+  // Read every image fully; if a single one fails, nothing is saved.
+  const pages = [];
+  for (let i = 0; i < files.length; i++) {
+    progress(`${label}Lecture des images… ${i + 1} / ${files.length}`, 0.05 + 0.8 * (i / files.length));
+    try {
+      const f = files[i];
+      pages.push(new Blob([await f.arrayBuffer()], { type: f.type || 'image/jpeg' }));
+    } catch {
+      throw new Error(`L'image « ${files[i].name} » n'a pas pu être lue.`);
+    }
+  }
+
+  progress(`${label}Création de la couverture…`, 0.88);
+  let cover;
+  try {
+    cover = await coverFromImage(pages[0]);
+  } catch {
+    throw new Error(`La première image (« ${files[0].name} ») est illisible.`);
+  }
+
+  progress(`${label}Enregistrement…`, 0.95);
+  const now = Date.now();
+  await db.addBook({
+    id: newId(), type: 'images', title, pages: pages.length, page: 1, cover,
+    size: pages.reduce((s, p) => s + p.size, 0), addedAt: now, lastReadAt: 0,
+    key: await keyOf(pages[0], pages.length),
+  }, pages);
+  await renderLibrary();
+  runSync(); // picks up the progress made on another device, if any
+}
+
+// Fingerprint used by the sync to recognise the same book on another device.
+async function keyOf(blob, pages) {
+  try { return await fingerprint(blob, pages); } catch { return undefined; }
+}
+
+async function coverFromImage(blob) {
+  const bmp = await createImageBitmap(blob);
+  const canvas = document.createElement('canvas');
+  canvas.width = 400;
+  canvas.height = Math.round(bmp.height * (400 / bmp.width));
+  canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  bmp.close();
+  return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+}
+
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+$('#urlForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const raw = $('#urlInput').value.trim();
+  if (!raw) return;
+  let url;
+  try {
+    url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+  } catch {
+    return fail("Ce lien n'est pas valide. Vérifie qu'il est complet.");
+  }
+  hideAdd();
+  try {
+    const bytes = await download(url);
+    await importPdf(bytes, decodeURIComponent(url.pathname.split('/').pop() || 'Sans titre'));
+    done('Lecture ajoutée.');
+  } catch (err) {
+    fail(err.message);
+  }
+});
+
+// Downloads the whole file, refusing anything incomplete.
+async function download(url) {
+  progress('Connexion…', 0.02);
+  let res;
+  try {
+    res = await fetch(url, { mode: 'cors', credentials: 'omit' });
+  } catch {
+    throw new Error("Impossible de récupérer ce lien. Soit tu n'as pas internet, soit ce site ne permet pas le téléchargement depuis une autre appli. Télécharge le PDF sur ton appareil, puis utilise « Choisir des PDF ».");
+  }
+  if (!res.ok) throw new Error(`Le site a refusé l'accès (erreur ${res.status}). Vérifie le lien.`);
+
+  const total = Number(res.headers.get('content-length')) || 0;
+  const reader = res.body?.getReader();
+  if (!reader) return new Uint8Array(await res.arrayBuffer());
+
+  const chunks = [];
+  let got = 0;
+  try {
+    for (;;) {
+      const { done: end, value } = await reader.read();
+      if (end) break;
+      chunks.push(value);
+      got += value.length;
+      const mb = (got / 1048576).toFixed(1);
+      progress(total ? `Téléchargement… ${mb} / ${(total / 1048576).toFixed(1)} Mo` : `Téléchargement… ${mb} Mo`,
+        total ? 0.05 + 0.6 * (got / total) : 0.3);
+    }
+  } catch {
+    throw new Error("Le téléchargement a été coupé. Rien n'a été ajouté : réessaie quand la connexion est stable.");
+  }
+  if (total && got < total) throw new Error("Le fichier est arrivé incomplet. Rien n'a été ajouté : réessaie.");
+
+  const bytes = new Uint8Array(got);
+  let pos = 0;
+  for (const c of chunks) { bytes.set(c, pos); pos += c.length; }
+  return bytes;
+}
+
+// Checks the PDF, reads its title and page count, draws a cover, then saves it all.
+async function importPdf(bytes, nameHint, label = '') {
+  if (!isPdf(bytes)) throw new Error("Ce n'est pas un fichier PDF (le lien mène peut-être à une page web).");
+  const blob = new Blob([bytes], { type: 'application/pdf' });
+
+  progress(`${label}Analyse du PDF…`, 0.7);
+  const task = pdfjs.getDocument({ data: bytes }); // pdf.js takes over `bytes`; the blob keeps its own copy
+  let pdf;
+  try {
+    pdf = await task.promise;
+  } catch (err) {
+    if (err?.name === 'PasswordException') throw new Error('Ce PDF est protégé par un mot de passe : il ne peut pas être ajouté.');
+    throw new Error('Ce PDF semble abîmé ou incomplet : il ne peut pas être ouvert.');
+  }
+
+  try {
+    const pages = pdf.numPages;
+    if (!pages) throw new Error('Ce PDF ne contient aucune page.');
+    let title = '';
+    try { title = (await pdf.getMetadata()).info?.Title?.trim() || ''; } catch {}
+    if (!title || /^untitled|^microsoft word|\.(docx?|indd)$/i.test(title)) {
+      title = cleanTitle(nameHint) || 'Sans titre';
+    }
+
+    progress(`${label}Création de la couverture…`, 0.85);
+    const cover = await renderCover(pdf);
+
+    progress(`${label}Enregistrement…`, 0.95);
+    const now = Date.now();
+    await db.addBook({
+      id: newId(), type: 'pdf', title, pages, page: 1, cover, size: blob.size, addedAt: now, lastReadAt: 0,
+      key: await keyOf(blob, pages),
+    }, blob);
+  } finally {
+    task.destroy();
+  }
+  await renderLibrary();
+  runSync();
+}
+
+function isPdf(bytes) {
+  // A PDF starts with "%PDF" (sometimes after a few junk bytes).
+  const head = new TextDecoder('latin1').decode(bytes.subarray(0, 1024));
+  return head.includes('%PDF');
+}
+
+async function renderCover(pdf) {
+  const page = await pdf.getPage(1);
+  const base = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: 400 / base.width });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  await page.render({ canvas, viewport }).promise;
+  return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+}
+
+/* ================= Toast (progress + messages) ================= */
+
+const toast = $('#toast');
+let toastTimer;
+function progress(text, ratio) {
+  clearTimeout(toastTimer);
+  toast.hidden = false;
+  toast.classList.remove('error');
+  $('#toastText').textContent = text;
+  $('#toastBar').hidden = false;
+  $('#toastBar span').style.width = `${Math.round(ratio * 100)}%`;
+  $('#toastClose').hidden = true;
+}
+function done(text) {
+  progress(text, 1);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 2500);
+}
+function fail(text) {
+  clearTimeout(toastTimer);
+  toast.hidden = false;
+  toast.classList.add('error');
+  $('#toastText').textContent = text;
+  $('#toastBar').hidden = true;
+  $('#toastClose').hidden = false;
+}
+$('#toastClose').addEventListener('click', () => { toast.hidden = true; });
+
+/* ================= Reader ================= */
+
+const readerEl = $('#reader');
+const canvas = $('#pageCanvas');
+const slider = $('#pageSlider');
+const state = { book: null, pdf: null, images: null, page: 1, tasks: [], token: 0 };
+
+async function openReader(id) {
+  const book = await db.getBook(id);
+  const file = await db.getFile(id);
+  if (!book || !file) return fail('Cette lecture est introuvable sur cet appareil.');
+
+  state.book = book;
+  // A finished book is re-read from the start; otherwise resume where we stopped.
+  state.page = book.finished ? 1 : Math.min(Math.max(book.page || 1, 1), book.pages);
+  $('#readerTitle').textContent = book.title;
+  slider.max = book.pages;
+  canvas.width = canvas.height = 0;
+  readerEl.hidden = false;
+  document.body.style.overflow = 'hidden';
+  history.pushState({ reader: id }, '');
+  showUi();
+
+  if (book.type === 'images') {
+    state.images = file; // list of page images
+  } else {
+    try {
+      state.loading = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+      state.pdf = await state.loading.promise;
+    } catch {
+      closeReader();
+      return fail("Ce PDF n'a pas pu être ouvert.");
+    }
+  }
+  state.groupKey = null;
+  showPage(state.page);
+  db.updateBook(id, { lastReadAt: Date.now() });
+  detectSpreads(book);
+}
+
+function closeReader() {
+  if (readerEl.hidden) return;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  readerEl.hidden = true;
+  document.body.style.overflow = '';
+  state.tasks.forEach((t) => t.cancel());
+  state.tasks = [];
+  state.loading?.destroy();
+  state.pdf = state.book = state.loading = state.images = null;
+  renderLibrary();
+  runSync();
+}
+
+const isOpen = () => Boolean(state.pdf || state.images);
+
+/* ---- One page or two pages side by side ---- */
+
+// Saved choice; without one, two pages on wide screens (MacBook, PC) and one page elsewhere.
+let layoutPref = null;
+try { layoutPref = localStorage.getItem('layout'); } catch {}
+const isWide = () => innerWidth >= 900 && innerWidth > innerHeight * 1.15;
+const isDouble = () => (layoutPref ? layoutPref === 'double' : isWide());
+
+// Which pages are shown together (see spreads.js). Rebuilt when the mode,
+// the direction or the detection of cut drawings changes.
+function regroup() {
+  const s = state.book.spreads;
+  const groups = groupPages(state.book.pages, {
+    double: isDouble(),
+    cut: s ? (isRtl() ? s.rtl : s.ltr) : [],
+    wide: s?.wide || [],
+  });
+  state.groupOf = [];
+  for (const g of groups) for (const p of g) state.groupOf[p] = g;
+  state.groupKey = layoutKey();
+}
+const layoutKey = () => `${isDouble()}-${isRtl()}-${Boolean(state.book.spreads)}`;
+
+function spread(n) {
+  if (state.groupKey !== layoutKey()) regroup();
+  return state.groupOf[n] || [n];
+}
+
+// Looks for drawings cut in two the first time an image book is opened (a few seconds,
+// in the background), then remembers the result.
+async function detectSpreads(book) {
+  if (book.type !== 'images' || book.spreads) return;
+  try {
+    const found = await analyze(state.images);
+    if (state.book !== book) return; // reader closed meanwhile
+    book.spreads = found;
+    await db.updateBook(book.id, { spreads: found });
+    showPage(state.page);
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+function step(dir) {
+  if (!isOpen()) return;
+  const s = spread(state.page);
+  if (dir > 0 && s[s.length - 1] < state.book.pages) showPage(s[s.length - 1] + 1);
+  if (dir < 0 && s[0] > 1) showPage(spread(s[0] - 1)[0]);
+}
+
+/* ---- Reading direction ---- */
+
+// Manga direction (right to left) by default for image folders, book direction for PDFs.
+// Each book keeps its own choice.
+const isRtl = () => state.book.rtl ?? state.book.type === 'images';
+// Going "left" means forward in a manga, back in a book.
+const stepToward = (side) => step((side === 'left') === isRtl() ? 1 : -1);
+
+$('#dirBtnReader').addEventListener('click', () => {
+  state.book.rtl = !isRtl();
+  db.updateBook(state.book.id, { rtl: state.book.rtl });
+  showPage(state.page);
+});
+
+$('#layoutBtn').addEventListener('click', () => {
+  layoutPref = isDouble() ? 'single' : 'double';
+  try { localStorage.setItem('layout', layoutPref); } catch {}
+  showPage(state.page);
+});
+
+// Loads one page (PDF page or image) and returns its size and a way to draw it.
+async function loadPage(n) {
+  if (state.images) {
+    const bmp = await createImageBitmap(state.images[n - 1]);
+    return {
+      w: bmp.width, h: bmp.height, maxH: bmp.height,
+      draw: async (ctx, x, w, h) => { ctx.drawImage(bmp, x, 0, w, h); },
+      close: () => bmp.close(),
+    };
+  }
+  const page = await state.pdf.getPage(n);
+  const vp = page.getViewport({ scale: 1 });
+  return {
+    w: vp.width, h: vp.height, maxH: Infinity,
+    draw: async (ctx, x, w, h) => {
+      const c = document.createElement('canvas');
+      c.width = Math.round(w);
+      c.height = Math.round(h);
+      const task = page.render({ canvas: c, viewport: page.getViewport({ scale: h / vp.height }) });
+      state.tasks.push(task);
+      await task.promise;
+      ctx.drawImage(c, x, 0);
+    },
+    close: () => {},
+  };
+}
+
+async function showPage(n) {
+  if (!isOpen()) return;
+  n = Math.min(Math.max(n, 1), state.book.pages);
+  const shown = spread(n);
+  state.page = shown[0];
+  updatePageUi(shown);
+  savePage(shown);
+
+  const token = ++state.token;
+  state.tasks.forEach((t) => t.cancel());
+  state.tasks = [];
+  const spinner = setTimeout(() => { $('#pageLoading').hidden = false; }, 250);
+  let pages = [];
+  try {
+    pages = await Promise.all(shown.map(loadPage));
+    if (token !== state.token) return;
+
+    // All pages get the same height and sit side by side, as big as the screen allows.
+    const stage = $('#stage');
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ratio = pages.reduce((sum, p) => sum + p.w / p.h, 0);
+    const cssH = Math.min(stage.clientHeight, stage.clientWidth / ratio);
+    let h = Math.min(cssH * dpr, ...pages.map((p) => p.maxH)); // images are never enlarged
+    h = Math.min(h, Math.sqrt(16e6 / ratio)); // stay under the iPhone canvas limit
+
+    const off = document.createElement('canvas'); // draw off-screen, then swap: no flicker
+    off.width = Math.max(1, Math.round(h * ratio));
+    off.height = Math.max(1, Math.round(h));
+    const ctx = off.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    let x = 0;
+    const ordered = isRtl() ? [...pages].reverse() : pages; // manga: first page on the right
+    await Promise.all(ordered.map((p) => {
+      const w = (p.w / p.h) * h;
+      const at = x;
+      x += w;
+      return p.draw(ctx, at, w, h);
+    }));
+    if (token !== state.token) return;
+
+    canvas.width = off.width;
+    canvas.height = off.height;
+    canvas.getContext('2d').drawImage(off, 0, 0);
+    canvas.style.width = `${Math.floor(cssH * ratio)}px`;
+    canvas.style.height = `${Math.floor(cssH)}px`;
+  } catch (err) {
+    if (err?.name !== 'RenderingCancelledException') console.error(err);
+  } finally {
+    pages.forEach((p) => p.close());
+    clearTimeout(spinner);
+    if (token === state.token) $('#pageLoading').hidden = true;
+  }
+}
+
+function updatePageUi(shown) {
+  const total = state.book.pages;
+  const last = shown[shown.length - 1];
+  slider.value = shown[0];
+  $('#pageInfo').textContent = `${shown.join('-')} / ${total}`;
+  const atStart = shown[0] <= 1;
+  const atEnd = last >= total;
+  const rtl = isRtl();
+  const left = $('[data-action=left]');
+  const right = $('[data-action=right]');
+  left.disabled = rtl ? atEnd : atStart;
+  right.disabled = rtl ? atStart : atEnd;
+  left.setAttribute('aria-label', rtl ? 'Page suivante' : 'Page précédente');
+  right.setAttribute('aria-label', rtl ? 'Page précédente' : 'Page suivante');
+  slider.dir = rtl ? 'rtl' : 'ltr'; // the bar fills from the right in a manga
+  $('#dirBtnReader').textContent = rtl ? '← Manga' : 'Livre →';
+  $('#dirBtnReader').classList.toggle('on', rtl);
+  readerEl.classList.toggle('is-double', isDouble());
+}
+
+// Saved at every page change, so nothing is lost if the app is closed.
+function savePage(shown) {
+  const { book } = state;
+  book.page = shown[0];
+  const patch = { page: shown[0], lastReadAt: Date.now() };
+  // Seeing the last page moves the book to "Terminés".
+  if (shown.includes(book.pages) && !book.finished) {
+    book.finished = true;
+    Object.assign(patch, { finished: true, finishedAt: Date.now() });
+  }
+  db.updateBook(book.id, patch).catch(() =>
+    fail("La page n'a pas pu être sauvegardée (espace plein ?)."));
+}
+
+/* ---- Turning pages: buttons, click on the sides, keyboard ---- */
+
+readerEl.addEventListener('click', (e) => {
+  const action = e.target.closest('[data-action]')?.dataset.action;
+  if (action === 'left' || action === 'right') stepToward(action);
+  else if (action === 'close-reader') history.back();
+  else if (!e.target.closest('.controls')) {
+    // Click/tap on the left or right third turns the page that way; middle = show/hide buttons.
+    const x = e.clientX / readerEl.clientWidth;
+    if (x < 0.33) stepToward('left');
+    else if (x > 0.67) stepToward('right');
+    else toggleUi();
+    return;
+  }
+  showUi();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (readerEl.hidden || e.metaKey || e.ctrlKey || e.altKey) return;
+  // ← and → follow the screen (and so the reading direction); the others always go forward/back.
+  const keys = { ArrowDown: 1, PageDown: 1, ' ': 1, ArrowUp: -1, PageUp: -1 };
+  const side = { ArrowLeft: 'left', ArrowRight: 'right' }[e.key];
+  if (side || e.key in keys) {
+    e.preventDefault();
+    if (document.activeElement === slider) slider.blur();
+    if (side) stepToward(side);
+    else step(keys[e.key]);
+  } else if (e.key === 'Escape' && !document.fullscreenElement) {
+    history.back();
+  }
+});
+
+// Tap the title to rename the book.
+$('#readerTitle').addEventListener('click', async () => {
+  const name = prompt('Nom de cette lecture :', state.book.title)?.trim();
+  if (!name) return;
+  state.book.title = name;
+  $('#readerTitle').textContent = name;
+  await db.updateBook(state.book.id, { title: name });
+});
+
+slider.addEventListener('input', () => {
+  $('#pageInfo').textContent = `${spread(Number(slider.value)).join('-')} / ${state.book.pages}`;
+  showUi();
+});
+slider.addEventListener('change', () => showPage(Number(slider.value)));
+
+// Back button / swipe-back closes the reader instead of leaving the app.
+window.addEventListener('popstate', closeReader);
+
+// Fullscreen: only where the browser supports it (not on iPhone, where the
+// home-screen app is already full screen).
+const fsBtn = $('#fsBtn');
+fsBtn.hidden = !document.fullscreenEnabled;
+fsBtn.addEventListener('click', () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else readerEl.requestFullscreen().catch(() => {});
+});
+
+// Controls appear on tap and fade after a few seconds.
+let uiTimer;
+function showUi() {
+  readerEl.classList.remove('hide-ui');
+  clearTimeout(uiTimer);
+  uiTimer = setTimeout(() => readerEl.classList.add('hide-ui'), 3000);
+}
+function toggleUi() {
+  if (readerEl.classList.contains('hide-ui')) showUi();
+  else { clearTimeout(uiTimer); readerEl.classList.add('hide-ui'); }
+}
+
+let resizeTimer;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (isOpen()) showPage(state.page); }, 150);
+});
+
+/* ================= Sync between devices ================= */
+
+// Syncs, then refreshes the library if another device brought newer progress.
+async function runSync() {
+  if (await syncNow() && readerEl.hidden) renderLibrary();
+}
+
+const syncDialog = $('#syncDialog');
+
+function formatWhen(t) {
+  if (!t) return 'jamais';
+  const min = Math.round((Date.now() - t) / 60000);
+  if (min < 1) return "à l'instant";
+  if (min < 60) return `il y a ${min} min`;
+  return new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+function showSyncState() {
+  $('#syncBtn').dataset.status = sync.status;
+  $('#syncOff').hidden = sync.enabled;
+  $('#syncOn').hidden = !sync.enabled;
+  const text = {
+    ok: `✓ Synchronisé (${formatWhen(sync.lastSync)})`,
+    busy: 'Synchronisation…',
+    offline: sync.message,
+    error: `⚠️ ${sync.message}`,
+    off: '',
+  }[sync.status];
+  $('#syncState').textContent = text || '';
+}
+sync.onStatus = showSyncState;
+
+$('#syncBtn').addEventListener('click', () => { showSyncState(); syncDialog.hidden = false; });
+syncDialog.addEventListener('click', (e) => {
+  if (e.target.closest('[data-action=close-sync]')) syncDialog.hidden = true;
+});
+
+$('#syncForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const token = $('#syncToken').value.trim();
+  if (!token) return;
+  $('#syncToken').value = '';
+  const changed = await connect(token);
+  if (sync.status === 'error') {
+    const msg = sync.message;
+    disconnect();
+    showSyncState();
+    return fail(msg);
+  }
+  if (changed) renderLibrary();
+  showSyncState();
+});
+
+$('#syncNowBtn').addEventListener('click', runSync);
+$('#syncOffBtn').addEventListener('click', () => {
+  if (!confirm("Désactiver la synchro sur cet appareil ? Ta progression reste enregistrée ici et sur GitHub.")) return;
+  disconnect();
+  showSyncState();
+});
+
+// Sync when the app comes back on screen and when it is left (page closed, app switched).
+document.addEventListener('visibilitychange', () => { runSync(); });
+window.addEventListener('online', () => { runSync(); });
+
+/* ================= Start ================= */
+
+db.askPersistentStorage();
+renderLibrary();
+showSyncState();
+runSync();
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

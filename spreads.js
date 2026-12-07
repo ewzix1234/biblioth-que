@@ -1,0 +1,105 @@
+// Finds the drawings that a scan cut into two images (left half / right half),
+// so the reader can show both halves together.
+//
+// How: for each pair of consecutive pages, compare the strip of pixels along the
+// edge where the two halves would touch. If the drawing continues across that
+// edge, the strips look alike. Calibrated on a real manga volume.
+
+const H = 300; // pages are shrunk to this height for the comparison
+
+async function edges(blob) {
+  const bmp = await createImageBitmap(blob);
+  const wide = bmp.width > bmp.height * 1.15;
+  const w = Math.max(4, Math.round((bmp.width * H) / bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high'; // the thresholds below were measured with this setting
+  ctx.drawImage(bmp, 0, 0, w, H);
+  bmp.close();
+  // Average brightness of a 2-pixel column, row by row.
+  const column = (x) => {
+    const d = ctx.getImageData(x, 0, 2, H).data;
+    const out = new Float32Array(H);
+    for (let y = 0; y < H; y++) {
+      const i = y * 8;
+      out[y] = (d[i] + d[i + 1] + d[i + 2] + d[i + 4] + d[i + 5] + d[i + 6]) / 6;
+    }
+    return out;
+  };
+  return { left: column(0), right: column(w - 2), wide };
+}
+
+const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length;
+const spreadOf = (a) => { const m = mean(a); return Math.sqrt(mean(a.map((v) => (v - m) ** 2))); };
+const whiteShare = (a) => a.filter((v) => v > 235).length / a.length;
+
+// Lower = more likely the same drawing. null = cannot be a cut drawing
+// (plain margin or flat colour on that edge).
+function score(a, b) {
+  if (spreadOf(a) < 15 || spreadOf(b) < 15) return null;
+  if (Math.max(whiteShare(a), whiteShare(b)) > 0.8) return null;
+  return mean(a.map((v, i) => Math.abs(v - b[i])));
+}
+
+// Keeps the clear matches, plus the weaker ones that start on the same side
+// (odd/even page) as the clear ones: within one volume, cut drawings always do.
+function pick(scores) {
+  const strong = scores.filter((s) => s.d < 22);
+  if (!strong.length) return [];
+  const odd = strong.filter((s) => s.p % 2 === 1).length;
+  const parity = odd * 2 >= strong.length ? 1 : 0;
+  return scores.filter((s) => s.d < 38 && s.p % 2 === parity).map((s) => s.p);
+}
+
+// Returns the first page of each cut drawing, for both reading directions,
+// and the pages that are already a full double page on their own.
+export async function analyze(images, onProgress) {
+  const e = [];
+  for (let i = 0; i < images.length; i++) {
+    e.push(await edges(images[i]));
+    if (i % 10 === 0) {
+      onProgress?.(i / images.length);
+      await new Promise((r) => setTimeout(r)); // keep the reader responsive
+    }
+  }
+  const rtl = [];
+  const ltr = [];
+  for (let i = 0; i < e.length - 1; i++) {
+    if (e[i].wide || e[i + 1].wide) continue;
+    // Manga: page n is on the right, n+1 on the left, they touch at n's left edge.
+    const r = score(e[i].left, e[i + 1].right);
+    if (r !== null) rtl.push({ p: i + 1, d: r });
+    const l = score(e[i].right, e[i + 1].left);
+    if (l !== null) ltr.push({ p: i + 1, d: l });
+  }
+  return {
+    rtl: pick(rtl),
+    ltr: pick(ltr),
+    wide: e.map((x, i) => (x.wide ? i + 1 : 0)).filter(Boolean),
+  };
+}
+
+// Groups the pages into what is shown at once.
+// Double mode: cover alone, then pairs, realigned so cut drawings stay together.
+// Single mode: one page, except the two halves of a cut drawing.
+export function groupPages(total, { double, cut = [], wide = [] }) {
+  const starts = new Set(cut);
+  const wides = new Set(wide);
+  const groups = [[1]];
+  let i = 2;
+  while (i <= total) {
+    if (starts.has(i) && i < total) {
+      groups.push([i, i + 1]);
+      i += 2;
+    } else if (!double || wides.has(i) || wides.has(i + 1) || starts.has(i + 1) || i === total) {
+      groups.push([i]);
+      i += 1;
+    } else {
+      groups.push([i, i + 1]);
+      i += 2;
+    }
+  }
+  return groups;
+}
