@@ -791,6 +791,10 @@ function savePage(shown) {
   if (shown.includes(book.pages) && !book.finished) {
     book.finished = true;
     Object.assign(patch, { finished: true, finishedAt: Date.now() });
+  } else if (book.finished && shown[0] > 1 && !shown.includes(book.pages)) {
+    // Reading again (or the end was reached by mistake): back to "En cours" with "Reprendre".
+    book.finished = false;
+    patch.finished = false;
   }
   db.updateBook(book.id, patch).catch((err) => {
     console.error(err);
@@ -937,8 +941,15 @@ let uiTimer;
 function showUi() {
   readerEl.classList.remove('hide-ui');
   clearTimeout(uiTimer);
-  uiTimer = setTimeout(() => readerEl.classList.add('hide-ui'), 3000);
+  uiTimer = setTimeout(() => {
+    if (readerEl.querySelector('.controls:hover')) return showUi(); // mouse on the buttons: keep them
+    readerEl.classList.add('hide-ui');
+  }, 3000);
 }
+// Moving the mouse brings the buttons back (Mac/PC).
+readerEl.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'mouse') showUi();
+});
 function toggleUi() {
   if (readerEl.classList.contains('hide-ui')) showUi();
   else { clearTimeout(uiTimer); readerEl.classList.add('hide-ui'); }
