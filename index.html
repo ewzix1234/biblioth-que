@@ -24,8 +24,8 @@
     <header class="topbar">
       <h1 class="brand">Ma Bibliothèque</h1>
       <div class="topbar-actions">
-        <button id="syncBtn" class="icon-btn sync-btn" type="button" aria-label="Synchronisation" title="Synchronisation" data-status="off">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4"/></svg>
+        <button id="syncBtn" class="icon-btn sync-btn" type="button" aria-label="Réglages" title="Réglages" data-status="off">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
           <span class="sync-dot"></span>
         </button>
         <button id="themeBtn" class="icon-btn" type="button" aria-label="Changer de thème" title="Mode clair / sombre">
@@ -94,7 +94,8 @@
   <div id="syncDialog" class="sheet" hidden>
     <div class="sheet-backdrop" data-action="close-sync"></div>
     <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="syncTitle">
-      <h2 id="syncTitle">Synchronisation</h2>
+      <h2 id="syncTitle">Réglages</h2>
+      <h3 class="sheet-sub">Synchronisation</h3>
       <p class="sheet-text">Ta progression (page, terminés, titres) est copiée sur tes autres appareils. Les tomes eux-mêmes restent sur chaque appareil : ajoute le même tome partout, il reprendra à la bonne page.</p>
 
       <div id="syncOff">
@@ -114,6 +115,12 @@
         <button id="syncNowBtn" class="btn-ghost" type="button">Synchroniser maintenant</button>
         <button id="syncOffBtn" class="btn-ghost danger" type="button">Désactiver sur cet appareil</button>
       </div>
+
+      <details id="manageBox" class="manage">
+        <summary>Supprimer des lectures</summary>
+        <p class="sheet-text">Supprime le tome de cet appareil seulement. Ta progression reste dans la synchro : si tu le rajoutes, il reprendra à la même page.</p>
+        <ul id="manageList" class="manage-list"></ul>
+      </details>
 
       <button class="btn-ghost" type="button" data-action="close-sync">Fermer</button>
     </div>

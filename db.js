@@ -56,6 +56,15 @@ export async function addBook(book, pdfBlob) {
   return finished(tx);
 }
 
+// Removes a book and its file from this device (one transaction: both or neither).
+export async function deleteBook(id) {
+  const db = await open();
+  const tx = db.transaction(['books', 'files'], 'readwrite');
+  tx.objectStore('books').delete(id);
+  tx.objectStore('files').delete(id);
+  return finished(tx);
+}
+
 // Fields shared between devices by the sync (see sync.js).
 export const SYNCED_FIELDS = ['title', 'page', 'finished', 'finishedAt', 'lastReadAt', 'rtl'];
 const listeners = new Set();

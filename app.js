@@ -732,7 +732,64 @@ function showSyncState() {
 }
 sync.onStatus = showSyncState;
 
-$('#syncBtn').addEventListener('click', () => { showSyncState(); syncDialog.hidden = false; });
+$('#syncBtn').addEventListener('click', () => {
+  showSyncState();
+  $('#manageBox').open = false; // deletion stays tucked away until asked for
+  renderManageList();
+  syncDialog.hidden = false;
+});
+
+/* ---- Deleting books (inside the settings, folded by default) ---- */
+
+const sizeText = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} Go` : `${Math.max(1, Math.round(bytes / 1e6))} Mo`);
+
+async function renderManageList() {
+  const books = (await db.allBooks()).sort((a, b) => a.title.localeCompare(b.title, 'fr', { numeric: true }));
+  const list = $('#manageList');
+  if (!books.length) {
+    list.innerHTML = '<li class="manage-empty">Aucune lecture.</li>';
+    return;
+  }
+  list.replaceChildren(...books.map((b) => {
+    if (!coverUrls.has(b.id) && b.cover) coverUrls.set(b.id, URL.createObjectURL(b.cover));
+    const li = document.createElement('li');
+    const img = document.createElement('img');
+    img.alt = '';
+    img.src = coverUrls.get(b.id) || '';
+    const info = document.createElement('div');
+    info.className = 'info';
+    const name = document.createElement('b');
+    name.textContent = b.title;
+    const meta = document.createElement('small');
+    meta.textContent = `${b.pages} pages · ${sizeText(b.size || 0)}`;
+    info.append(name, meta);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'del';
+    del.dataset.id = b.id;
+    del.setAttribute('aria-label', `Supprimer ${b.title}`);
+    del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+    li.append(img, info, del);
+    return li;
+  }));
+}
+
+$('#manageList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('.del');
+  if (!btn) return;
+  const book = await db.getBook(btn.dataset.id);
+  if (!book) return;
+  const ok = confirm(`Supprimer « ${book.title} » de cet appareil ?\n\nLe tome sera effacé de cet appareil et ne pourra pas être récupéré ici : il faudra le rajouter. Ta progression reste dans la synchro.`);
+  if (!ok) return;
+  try {
+    await db.deleteBook(book.id);
+  } catch {
+    return fail("La suppression n'a pas marché. Réessaie.");
+  }
+  if (coverUrls.has(book.id)) { URL.revokeObjectURL(coverUrls.get(book.id)); coverUrls.delete(book.id); }
+  await renderManageList();
+  await renderLibrary();
+});
 syncDialog.addEventListener('click', (e) => {
   if (e.target.closest('[data-action=close-sync]')) syncDialog.hidden = true;
 });

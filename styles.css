@@ -211,6 +211,20 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .btn-ghost.danger { color: #e5484d; }
 .sheet-panel { max-height: 92vh; overflow-y: auto; }
 
+.sheet-sub { margin: 4px 0 0; font-size: 15px; font-weight: 700; }
+.manage { border-top: 1px solid var(--line); padding-top: 10px; }
+.manage summary { cursor: pointer; color: var(--muted); font-size: 14px; padding: 6px 0; list-style-position: inside; }
+.manage[open] summary { color: var(--text); margin-bottom: 6px; }
+.manage-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.manage-list li { display: flex; align-items: center; gap: 10px; padding: 6px; border-radius: 10px; background: var(--surface-2); }
+.manage-list img { width: 34px; height: 51px; object-fit: cover; border-radius: 4px; flex: none; }
+.manage-list .info { flex: 1; min-width: 0; }
+.manage-list .info b { display: block; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.manage-list .info small { color: var(--muted); font-size: 12px; }
+.manage-list .del { width: 40px; height: 40px; flex: none; border: 0; border-radius: 50%; background: transparent; color: #e5484d; display: grid; place-items: center; }
+.manage-list .del:hover { background: rgba(229, 72, 77, .12); }
+.manage-empty { color: var(--muted); font-size: 14px; }
+
 /* ---------- Toast ---------- */
 .toast {
   position: fixed; z-index: 40; left: 50%; bottom: calc(20px + var(--safe-bottom));
