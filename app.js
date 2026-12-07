@@ -55,41 +55,52 @@ async function renderLibrary() {
   $('#readingRow').replaceChildren(...reading.map((b) => bookCard(b, { resume: true })));
   $('#readingSection').hidden = reading.length === 0;
 
-  // One row per series, tomes in order; books without a series go last.
+  // One row per series with the tomes still to read, in order; books without a series go
+  // last. Finished books leave their series for the "Terminés" row at the bottom.
   const groups = new Map();
   for (const b of books) {
     const { series, number } = infoOf(b);
     const key = series ? seriesKey(series) : '';
-    if (!groups.has(key)) groups.set(key, { name: series || 'Autres lectures', items: [] });
-    groups.get(key).items.push({ b, number, series });
+    if (!groups.has(key)) groups.set(key, { items: [], total: 0, read: 0 });
+    const g = groups.get(key);
+    g.total++;
+    if (b.finished) g.read++;
+    else g.items.push({ b, number, series });
   }
-  const keys = [...groups.keys()].sort((a, b) => (a === '') - (b === '') || collator.compare(groups.get(a).name, groups.get(b).name));
+  const keys = [...groups.keys()].filter((k) => groups.get(k).items.length)
+    .sort((a, b) => (a === '') - (b === '') || collator.compare(groups.get(a).items[0].series, groups.get(b).items[0].series));
 
-  $('#seriesRows').replaceChildren(...keys.map((key) => {
-    const { items } = groups.get(key);
+  const rows = keys.map((key) => {
+    const { items, total, read } = groups.get(key);
     items.sort((x, y) => (x.number ?? Infinity) - (y.number ?? Infinity) || collator.compare(x.b.title, y.b.title));
     const name = key ? items[0].series : 'Autres lectures'; // spelled like its first tome
-    const section = document.createElement('section');
-    const h = document.createElement('h2');
-    h.className = 'row-title';
-    h.textContent = name;
-    const read = items.filter((x) => x.b.finished).length;
-    if (key && items.length > 1) {
-      const count = document.createElement('span');
-      count.className = 'row-count';
-      count.textContent = read === items.length ? 'Tout lu' : `${read} / ${items.length} lus`;
-      h.append(count);
-    }
-    const row = document.createElement('div');
-    row.className = 'row';
-    row.append(...items.map((x) => bookCard(x.b, { short: Boolean(key) && x.number != null, number: x.number })));
-    section.append(h, row);
-    // Start the row at the first tome not read yet.
-    const first = items.findIndex((x) => !x.b.finished);
-    if (first > 0) requestAnimationFrame(() => { row.scrollLeft = row.children[first].offsetLeft - row.children[0].offsetLeft; });
-    return section;
-  }));
+    const count = key && total > 1 && read ? `${read} / ${total} lus` : '';
+    return rowSection(name, count, items.map((x) => bookCard(x.b, { short: Boolean(key) && x.number != null, number: x.number })));
+  });
+
+  const done = books.filter((b) => b.finished).sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0));
+  if (done.length) rows.push(rowSection('Terminés', '', done.map((b) => bookCard(b))));
+
+  $('#seriesRows').replaceChildren(...rows);
   $('#empty').hidden = books.length > 0;
+}
+
+function rowSection(name, countText, cards) {
+  const section = document.createElement('section');
+  const h = document.createElement('h2');
+  h.className = 'row-title';
+  h.textContent = name;
+  if (countText) {
+    const count = document.createElement('span');
+    count.className = 'row-count';
+    count.textContent = countText;
+    h.append(count);
+  }
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.append(...cards);
+  section.append(h, row);
+  return section;
 }
 
 function bookCard(book, { resume: withResume = false, short = false, number = null } = {}) {
