@@ -144,6 +144,13 @@ $('.content').addEventListener('click', (e) => {
   const card = e.target.closest('.card');
   if (card) openReader(card.dataset.id);
 });
+// Right-click on a tome (Mac/PC): change its title, series or number.
+$('.content').addEventListener('contextmenu', (e) => {
+  const card = e.target.closest('.card');
+  if (!card) return;
+  e.preventDefault();
+  openEdit(card.dataset.id);
+});
 
 /* ================= Questions (replaces the browser's confirm / prompt) ================= */
 
@@ -841,11 +848,39 @@ async function openEdit(id) {
   $('#editSeries').value = series;
   $('#editNumber').value = number == null ? '' : numberText(number);
   $('#editError').hidden = true;
+  // One tap to put the tome in an existing series, or "Aucune" to take it out.
+  const names = new Map();
+  for (const b of await db.allBooks()) {
+    const s = infoOf(b).series;
+    if (s && !names.has(seriesKey(s))) names.set(seriesKey(s), s);
+  }
+  const chips = [...names.values()].sort(collator.compare).map((s) => [s, s]);
+  chips.push(['', 'Aucune (Autres lectures)']);
+  $('#editSeriesList').replaceChildren(...chips.map(([value, label]) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip';
+    chip.dataset.series = value;
+    chip.textContent = label;
+    return chip;
+  }));
+  markSeriesChip();
   editDialog.hidden = false;
 }
 
+function markSeriesChip() {
+  const key = seriesKey($('#editSeries').value);
+  $('#editSeriesList').querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', seriesKey(c.dataset.series) === key));
+}
+$('#editSeries').addEventListener('input', markSeriesChip);
+
 editDialog.addEventListener('click', (e) => {
   if (e.target.closest('[data-action=close-edit]')) editDialog.hidden = true;
+  const chip = e.target.closest('.chip');
+  if (chip) {
+    $('#editSeries').value = chip.dataset.series;
+    markSeriesChip();
+  }
 });
 
 $('#editForm').addEventListener('submit', async (e) => {

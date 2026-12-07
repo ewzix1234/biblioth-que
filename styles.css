@@ -310,6 +310,13 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   font-size: 16px;
 }
 .edit-form input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.series-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -4px; max-height: 96px; overflow-y: auto; }
+.chip {
+  min-height: 32px; padding: 0 12px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: transparent; color: var(--muted); font-size: 13px;
+}
+.chip.on { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
 .edit-error { margin: 0; color: #e5484d; font-size: 14px; }
 /* Sheets that can open over the reader */
 .sheet-top { z-index: 35; }

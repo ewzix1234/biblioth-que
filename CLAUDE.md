@@ -9,7 +9,7 @@ The owner is not a developer: answer in French, short, no jargon.
 
 - No scraping of sites (bdplus.cc, Scribd... refused: copyrighted content, paywalls). The owner adds their own files only. If a link is blocked, say so plainly.
 - Library = "En cours" row, then one row per series sorted by tome number, "Autres lectures" last. No "all books" grid.
-- Series and number: read from ComicInfo.xml (CBZ), else guessed from the title, editable (tap the reader title, or the pencil in Réglages). They sync.
+- Series and number: read from ComicInfo.xml (CBZ), else guessed from the title, editable (tap the reader title, right-click a tome on Mac/PC, or the pencil in Réglages). The edit sheet lists existing series as chips, plus "Aucune" to move a tome to "Autres lectures". They sync.
 - A tome already in the library is refused (content fingerprint).
 - Every deletion and disabling of sync asks first, using the in-app `ask()` sheet (never `confirm`/`prompt`).
 - Progress is saved at every page. Re-opening a finished book restarts at page 1 only if it was left at the end.
