@@ -15,11 +15,29 @@ function open() {
         if (!db.objectStoreNames.contains('books')) db.createObjectStore('books', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('files')) db.createObjectStore('files');
       };
-      r.onsuccess = () => resolve(r.result);
-      r.onerror = () => reject(r.error);
+      r.onsuccess = () => {
+        const db = r.result;
+        // The browser may close the connection (app left in the background, Safari): reopen next time.
+        db.onclose = () => { dbPromise = null; };
+        db.onversionchange = () => { db.close(); dbPromise = null; };
+        resolve(db);
+      };
+      r.onerror = () => { dbPromise = null; reject(r.error); };
     });
   }
   return dbPromise;
+}
+
+// Runs a storage task; if the connection went stale, reopens it and tries once more.
+// A full disk is not retried: that error is reported as is.
+async function withRetry(task) {
+  try {
+    return await task(await open());
+  } catch (err) {
+    if (err?.name === 'QuotaExceededError') throw err;
+    dbPromise = null;
+    return task(await open());
+  }
 }
 
 const result = (req) => new Promise((resolve, reject) => {
@@ -32,38 +50,27 @@ const finished = (tx) => new Promise((resolve, reject) => {
   tx.onerror = tx.onabort = () => reject(tx.error || new Error('Transaction annulée'));
 });
 
-export async function allBooks() {
-  const db = await open();
-  return result(db.transaction('books').objectStore('books').getAll());
-}
+export const allBooks = () => withRetry((db) => result(db.transaction('books').objectStore('books').getAll()));
 
-export async function getBook(id) {
-  const db = await open();
-  return result(db.transaction('books').objectStore('books').get(id));
-}
+export const getBook = (id) => withRetry((db) => result(db.transaction('books').objectStore('books').get(id)));
 
-export async function getFile(id) {
-  const db = await open();
-  return result(db.transaction('files').objectStore('files').get(id));
-}
+export const getFile = (id) => withRetry((db) => result(db.transaction('files').objectStore('files').get(id)));
 
 // Book info and content are written in one transaction: either both are saved or neither.
-export async function addBook(book, content) {
-  const db = await open();
+export const addBook = (book, content) => withRetry((db) => {
   const tx = db.transaction(['books', 'files'], 'readwrite');
   tx.objectStore('files').put(content, book.id);
   tx.objectStore('books').put(book);
   return finished(tx);
-}
+});
 
 // Removes a book and its file from this device (one transaction: both or neither).
-export async function deleteBook(id) {
-  const db = await open();
+export const deleteBook = (id) => withRetry((db) => {
   const tx = db.transaction(['books', 'files'], 'readwrite');
   tx.objectStore('books').delete(id);
   tx.objectStore('files').delete(id);
   return finished(tx);
-}
+});
 
 // Fields shared between devices by the sync (see sync.js).
 export const SYNCED_FIELDS = ['title', 'series', 'number', 'page', 'finished', 'finishedAt', 'lastReadAt', 'rtl'];
@@ -74,12 +81,11 @@ export const onSyncedChange = (fn) => listeners.add(fn);
 export async function updateBook(id, patch, { fromSync = false } = {}) {
   const synced = SYNCED_FIELDS.some((f) => f in patch);
   if (synced && !fromSync) patch = { ...patch, updatedAt: Date.now() };
-  await write(id, patch);
+  await withRetry((db) => write(db, id, patch));
   if (synced && !fromSync) listeners.forEach((fn) => fn());
 }
 
-async function write(id, patch) {
-  const db = await open();
+function write(db, id, patch) {
   const tx = db.transaction('books', 'readwrite');
   const store = tx.objectStore('books');
   const get = store.get(id);

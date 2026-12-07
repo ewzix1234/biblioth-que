@@ -21,7 +21,8 @@ $('#themeBtn').addEventListener('click', () => {
 /* ================= Library ================= */
 
 // A book is "in progress" once opened and not finished.
-const isReading = (b) => !b.finished && (b.page > 1 || b.lastReadAt > 0);
+// "En cours" = started and not finished. Going back to page 1 takes a book out of it.
+const isReading = (b) => !b.finished && b.page > 1;
 
 // Sorts like a human: "2.jpg" before "10.jpg", "Chapitre 2/…" before "Chapitre 10/…".
 const collator = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
@@ -569,6 +570,7 @@ async function openReader(id) {
   // Resume where we stopped; a book finished and left at its end starts again from page 1.
   const atEnd = (book.page || 1) >= book.pages - 1;
   state.page = book.finished && atEnd ? 1 : Math.min(Math.max(book.page || 1, 1), book.pages);
+  state.saveWarned = false;
   $('#readerTitle').textContent = book.title;
   slider.max = book.pages;
   canvas.width = canvas.height = 0;
@@ -790,8 +792,14 @@ function savePage(shown) {
     book.finished = true;
     Object.assign(patch, { finished: true, finishedAt: Date.now() });
   }
-  db.updateBook(book.id, patch).catch(() =>
-    fail("La page n'a pas pu être sauvegardée (espace plein ?)."));
+  db.updateBook(book.id, patch).catch((err) => {
+    console.error(err);
+    if (state.saveWarned) return; // one message per reading, not one per page
+    state.saveWarned = true;
+    fail(err?.name === 'QuotaExceededError'
+      ? "Plus de place sur cet appareil : la page n'a pas été sauvegardée. Supprime des tomes déjà lus dans Réglages."
+      : "La page n'a pas pu être sauvegardée. Ferme et rouvre l'appli, puis réessaie.");
+  });
 }
 
 /* ---- Turning pages: buttons, click on the sides, keyboard ---- */

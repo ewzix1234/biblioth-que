@@ -12,7 +12,7 @@ The owner is not a developer: answer in French, short, no jargon.
 - Series and number: read from ComicInfo.xml (CBZ), else guessed from the title, editable (tap the reader title, right-click a tome on Mac/PC, or the pencil in Réglages). The edit sheet lists existing series as chips, plus "Aucune" to move a tome to "Autres lectures". They sync.
 - A tome already in the library is refused (content fingerprint).
 - Every deletion and disabling of sync asks first, using the in-app `ask()` sheet (never `confirm`/`prompt`).
-- Progress is saved at every page. Re-opening a finished book restarts at page 1 only if it was left at the end.
+- Progress is saved at every page; a stale IndexedDB connection is reopened and the save retried once (db.js `withRetry`). "En cours" = not finished and page > 1, so going back to page 1 removes a book from it. Re-opening a finished book restarts at page 1 only if it was left at the end.
 - Broken or incomplete imports show a clear error. They are never added silently.
 - Sync: private GitHub Gist (`bibliotheque-sync.json`); the owner pastes their own token. Never type a real token yourself. An unreadable Gist file stops the sync instead of being overwritten.
 - Dark mode by default, light mode available. Manga direction (right to left) is set per book.
