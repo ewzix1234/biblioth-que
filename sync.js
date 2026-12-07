@@ -1,7 +1,7 @@
 // Sync of reading progress between devices, through a private GitHub Gist
 // (a small private file on the user's GitHub account).
 //
-// Only light information travels: title, page reached, finished or not, direction.
+// Only light information travels: title, series, number, page reached, finished or not, direction.
 // The books themselves stay on each device. The same book is recognised on two
 // devices by a fingerprint of its content (see fingerprint below).
 
@@ -100,12 +100,13 @@ async function readRemote(gist) {
   if (!f) return { books: {} };
   let text = f.content;
   if (f.truncated && f.raw_url) text = await (await fetch(f.raw_url)).text();
-  try {
-    const data = JSON.parse(text);
-    return { books: data.books || {} };
-  } catch {
-    return { books: {} };
+  // Unreadable file: stop rather than overwrite it and lose the other devices' progress.
+  let data;
+  try { data = JSON.parse(text); } catch { data = null; }
+  if (!data || typeof data !== 'object' || (data.books != null && typeof data.books !== 'object')) {
+    throw new SyncError("Le fichier de synchro sur GitHub est illisible : rien n'a été modifié.");
   }
+  return { books: data.books || {} };
 }
 
 const pickSynced = (b) => Object.fromEntries(

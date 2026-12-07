@@ -1,0 +1,38 @@
+# Ma Bibliothèque
+
+Personal reading PWA (Netflix-like look) for the owner only: PDF, CBZ and image folders, read on Mac, PC and iPhone.
+Live: https://ewzix1234.github.io/biblioth-que/ (repo `ewzix1234/biblioth-que`, GitHub Pages on `main`, root).
+
+The owner is not a developer: answer in French, short, no jargon.
+
+## Decisions (keep them)
+
+- No scraping of sites (bdplus.cc, Scribd... refused: copyrighted content, paywalls). The owner adds their own files only. If a link is blocked, say so plainly.
+- Library = "En cours" row, then one row per series sorted by tome number, "Autres lectures" last. No "all books" grid.
+- Series and number: read from ComicInfo.xml (CBZ), else guessed from the title, editable (tap the reader title, or the pencil in Réglages). They sync.
+- A tome already in the library is refused (content fingerprint).
+- Every deletion and disabling of sync asks first, using the in-app `ask()` sheet (never `confirm`/`prompt`).
+- Progress is saved at every page. Re-opening a finished book restarts at page 1 only if it was left at the end.
+- Broken or incomplete imports show a clear error. They are never added silently.
+- Sync: private GitHub Gist (`bibliotheque-sync.json`); the owner pastes their own token. Never type a real token yourself. An unreadable Gist file stops the sync instead of being overwritten.
+- Dark mode by default, light mode available. Manga direction (right to left) is set per book.
+
+## Structure
+
+- `index.html`: page and sheets (`#addDialog`, `#syncDialog`, `#editDialog`, `#askDialog`)
+- `app.js`: library, import (PDF / CBZ / images), reader, sheets
+- `db.js`: IndexedDB (`books` = info, `files` = PDF Blob or list of image Blobs)
+- `sync.js`: Gist sync (the newest `updatedAt` wins per book)
+- `spreads.js`: detects drawings split across 2 images
+- `sw.js`: offline cache. **Bump `VERSION` on every update**, otherwise phones keep the old version.
+- `vendor/`: pdf.js 6.5 (legacy build), fflate 0.8.3 (CBZ)
+- `test-fixtures/` (not in git): sample CBZ, PDF and image files for tests
+
+## Testing
+
+- `~/.claude/launch.json` has `bibliotheque` (port 8781: holds the owner's real book, never modify it) and `bibliotheque-test` (port 8782: separate empty database for tests).
+- Test like a user: import, read, resume, finish, edit, delete, sync errors, dark/light, 375px mobile, offline.
+
+## Deploy
+
+`git push` (osxkeychain) to `main`; GitHub Pages updates in about 1 minute. Tag `stable-*` marks validated versions.

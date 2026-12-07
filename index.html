@@ -89,7 +89,7 @@
     <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="syncTitle">
       <h2 id="syncTitle">Réglages</h2>
       <h3 class="sheet-sub">Synchronisation</h3>
-      <p class="sheet-text">Ta progression (page, terminés, titres) est copiée sur tes autres appareils. Les tomes eux-mêmes restent sur chaque appareil : ajoute le même tome partout, il reprendra à la bonne page.</p>
+      <p class="sheet-text">Ta progression (page, terminés, titres, séries) est copiée sur tes autres appareils. Les tomes eux-mêmes restent sur chaque appareil : ajoute le même tome partout, il reprendra à la bonne page.</p>
 
       <div id="syncOff">
         <ol class="steps">
@@ -120,7 +120,7 @@
   </div>
 
   <!-- Edit title / series / number -->
-  <div id="editDialog" class="sheet" hidden>
+  <div id="editDialog" class="sheet sheet-top" hidden>
     <div class="sheet-backdrop" data-action="close-edit"></div>
     <form id="editForm" class="sheet-panel edit-form" role="dialog" aria-modal="true" aria-labelledby="editTitle" novalidate>
       <h2 id="editTitle">Modifier</h2>
@@ -130,6 +130,18 @@
       <p id="editError" class="edit-error" hidden></p>
       <button class="btn-accent" type="submit">Enregistrer</button>
       <button class="btn-ghost" type="button" data-action="close-edit">Annuler</button>
+    </form>
+  </div>
+
+  <!-- Confirmations and questions (same look as the rest of the app) -->
+  <div id="askDialog" class="sheet sheet-top" hidden>
+    <div class="sheet-backdrop" data-ask="no"></div>
+    <form id="askForm" class="sheet-panel edit-form" role="alertdialog" aria-modal="true" aria-labelledby="askTitle" novalidate>
+      <h2 id="askTitle"></h2>
+      <p id="askText" class="sheet-text ask-text"></p>
+      <input id="askInput" type="text" autocomplete="off" hidden>
+      <button id="askOk" class="btn-accent" type="submit"></button>
+      <button class="btn-ghost" type="button" data-ask="no">Annuler</button>
     </form>
   </div>
 

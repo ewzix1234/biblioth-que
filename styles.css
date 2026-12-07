@@ -49,7 +49,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 
 /* ---------- Buttons ---------- */
 .btn-accent {
-  display: inline-flex; align-items: center; gap: 6px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: 44px; padding: 0 18px;
   border: 0; border-radius: 999px;
   background: var(--accent); color: var(--accent-ink);
@@ -85,11 +85,6 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .content { padding: 8px 20px calc(40px + var(--safe-bottom)); max-width: 1400px; margin: 0 auto; }
 .row-title { font-size: 18px; font-weight: 700; margin: 12px 0 14px; }
 
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 22px 16px;
-}
 @media (max-width: 420px) {
   .brand { font-size: 19px; white-space: nowrap; }
   .topbar-actions { gap: 2px; }
@@ -97,13 +92,12 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   #addBtn span { display: none; }
 }
 @media (max-width: 520px) {
-  .grid { grid-template-columns: repeat(3, 1fr); gap: 18px 10px; }
   .content, .topbar { padding-left: 14px; padding-right: 14px; }
 }
 
 .content section { margin-bottom: 26px; }
 
-/* Horizontal rows ("En cours", "Terminés") */
+/* Horizontal rows ("En cours", one per series) */
 .row {
   display: flex; gap: 14px;
   overflow-x: auto; overscroll-behavior-x: contain;
@@ -317,3 +311,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 }
 .edit-form input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .edit-error { margin: 0; color: #e5484d; font-size: 14px; }
+/* Sheets that can open over the reader */
+.sheet-top { z-index: 35; }
+.ask-text { margin: -4px 0 4px; white-space: pre-line; }
+.btn-accent.danger { background: #e5484d; color: #fff; }

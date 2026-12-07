@@ -1,6 +1,6 @@
 // Local storage of the library in IndexedDB (stays on this device).
-// "books" holds the info of each book (title, cover, page reached...),
-// "files" holds the PDF itself, keyed by the same id.
+// "books" holds the info of each book (title, series, cover, page reached...),
+// "files" holds its content (a PDF, or the list of page images), keyed by the same id.
 
 const DB_NAME = 'bibliotheque';
 const DB_VERSION = 1;
@@ -47,11 +47,11 @@ export async function getFile(id) {
   return result(db.transaction('files').objectStore('files').get(id));
 }
 
-// Book info and PDF are written in one transaction: either both are saved or neither.
-export async function addBook(book, pdfBlob) {
+// Book info and content are written in one transaction: either both are saved or neither.
+export async function addBook(book, content) {
   const db = await open();
   const tx = db.transaction(['books', 'files'], 'readwrite');
-  tx.objectStore('files').put(pdfBlob, book.id);
+  tx.objectStore('files').put(content, book.id);
   tx.objectStore('books').put(book);
   return finished(tx);
 }

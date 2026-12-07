@@ -145,6 +145,36 @@ $('.content').addEventListener('click', (e) => {
   if (card) openReader(card.dataset.id);
 });
 
+/* ================= Questions (replaces the browser's confirm / prompt) ================= */
+
+const askDialog = $('#askDialog');
+let askDone = null;
+
+// Shows a question in the app's own style. Resolves to true/false, or to the typed text (null if cancelled).
+function ask({ title, text = '', ok = 'OK', danger = false, input = null }) {
+  askDone?.(input === null ? false : null);
+  $('#askTitle').textContent = title;
+  $('#askText').textContent = text;
+  $('#askText').hidden = !text;
+  $('#askOk').textContent = ok;
+  $('#askOk').classList.toggle('danger', danger);
+  const field = $('#askInput');
+  field.hidden = input === null;
+  field.value = input ?? '';
+  askDialog.hidden = false;
+  if (input !== null) field.focus();
+  return new Promise((resolve) => {
+    askDone = (answer) => { askDone = null; askDialog.hidden = true; resolve(answer); };
+  });
+}
+$('#askForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  askDone?.($('#askInput').hidden ? true : $('#askInput').value);
+});
+askDialog.addEventListener('click', (e) => {
+  if (e.target.closest('[data-ask=no]')) askDone?.($('#askInput').hidden ? false : null);
+});
+
 /* ================= Add dialog ================= */
 
 const addDialog = $('#addDialog');
@@ -181,8 +211,21 @@ $('#fileInput').addEventListener('change', async (e) => {
   hideAdd();
   const books = files.filter((f) => isCbz(f) || isPdfFile(f));
   const images = files.filter((f) => !isCbz(f) && !isPdfFile(f) && isImage(f));
+  const ignored = files.length - books.length - images.length;
   if (!books.length && !images.length) return fail('Aucun CBZ, PDF ou image dans ta sélection.');
+  // Loose images carry no folder name: suggest one and let the user confirm it.
+  let imagesTitle = '';
+  if (images.length) {
+    const guess = guessTitle(images);
+    const typed = await ask({
+      title: 'Nom de ce tome', text: `${images.length} image${images.length > 1 ? 's' : ''} = un seul tome.`,
+      ok: 'Ajouter', input: guess === 'Sans titre' ? '' : guess,
+    });
+    if (typed === null) images.length = 0; // cancelled: these images are not added
+    else imagesTitle = cleanTitle(typed) || guess;
+  }
   const jobs = books.length + (images.length ? 1 : 0);
+  if (!jobs) return;
   const failed = [];
   let n = 0;
   for (const f of books) {
@@ -198,17 +241,16 @@ $('#fileInput').addEventListener('change', async (e) => {
   if (images.length) {
     const label = jobs > 1 ? `(${++n}/${jobs}) ` : '';
     try {
-      // Loose images carry no folder name: suggest one and let the user confirm it.
-      const guess = guessTitle(images);
-      const title = cleanTitle(prompt('Nom de ce tome :', guess === 'Sans titre' ? '' : guess) || '') || guess;
-      await importImages(images, title, label);
+      await importImages(images, imagesTitle, label);
     } catch (err) {
       failed.push(`Les images : ${err.message}`);
     }
   }
   const added = jobs - failed.length;
+  const nFailed = failed.length;
+  if (ignored) failed.push(`${ignored} fichier${ignored > 1 ? 's' : ''} ignoré${ignored > 1 ? 's' : ''} (ni CBZ, ni PDF, ni image).`);
   if (!failed.length) return done(jobs > 1 ? `${jobs} lectures ajoutées.` : 'Lecture ajoutée.');
-  fail(`${added ? `${added} ajoutée${added > 1 ? 's' : ''}. ` : ''}Pas ajouté${failed.length > 1 ? 's' : ''} :\n${failed.join('\n')}`);
+  fail(`${added ? `${added} ajoutée${added > 1 ? 's' : ''}. ` : ''}${nFailed ? `Pas ajouté${nFailed > 1 ? 's' : ''} :\n` : ''}${failed.join('\n')}`);
 });
 
 // A whole folder (Mac/PC): one book, named after the folder.
@@ -354,7 +396,7 @@ const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${
 $('#urlForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const raw = $('#urlInput').value.trim();
-  if (!raw) return;
+  if (!raw) return $('#urlInput').focus();
   let url;
   try {
     if (/\s/.test(raw)) throw new Error('space');
@@ -382,7 +424,7 @@ async function download(url) {
   try {
     res = await fetch(url, { mode: 'cors', credentials: 'omit' });
   } catch {
-    throw new Error("Impossible de récupérer ce lien. Soit tu n'as pas internet, soit ce site ne permet pas le téléchargement depuis une autre appli. Télécharge le PDF sur ton appareil, puis utilise « Choisir des PDF ou des images ».");
+    throw new Error("Impossible de récupérer ce lien. Soit tu n'as pas internet, soit ce site ne permet pas le téléchargement depuis une autre appli. Télécharge le PDF sur ton appareil, puis utilise « Choisir des fichiers ».");
   }
   if (!res.ok) throw new Error(`Le site a refusé l'accès (erreur ${res.status}). Vérifie le lien.`);
 
@@ -517,8 +559,9 @@ async function openReader(id) {
   if (!book || !file) return fail('Cette lecture est introuvable sur cet appareil.');
 
   state.book = book;
-  // A finished book is re-read from the start; otherwise resume where we stopped.
-  state.page = book.finished ? 1 : Math.min(Math.max(book.page || 1, 1), book.pages);
+  // Resume where we stopped; a book finished and left at its end starts again from page 1.
+  const atEnd = (book.page || 1) >= book.pages - 1;
+  state.page = book.finished && atEnd ? 1 : Math.min(Math.max(book.page || 1, 1), book.pages);
   $('#readerTitle').textContent = book.title;
   slider.max = book.pages;
   canvas.width = canvas.height = 0;
@@ -735,7 +778,7 @@ function savePage(shown) {
   const { book } = state;
   book.page = shown[0];
   const patch = { page: shown[0], lastReadAt: Date.now() };
-  // Seeing the last page moves the book to "Terminés".
+  // Seeing the last page marks the book "Terminé".
   if (shown.includes(book.pages) && !book.finished) {
     book.finished = true;
     Object.assign(patch, { finished: true, finishedAt: Date.now() });
@@ -762,6 +805,11 @@ readerEl.addEventListener('click', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (!askDialog.hidden) return askDone?.($('#askInput').hidden ? false : null);
+    if (!editDialog.hidden) { editDialog.hidden = true; return; }
+  }
+  if (!askDialog.hidden || !editDialog.hidden) return; // typing in a form: no page turns
   if (readerEl.hidden || e.metaKey || e.ctrlKey || e.altKey) return;
   // ← and → follow the screen (and so the reading direction); the others always go forward/back.
   const keys = { ArrowDown: 1, PageDown: 1, ' ': 1, ArrowUp: -1, PageUp: -1 };
@@ -946,7 +994,11 @@ $('#manageList').addEventListener('click', async (e) => {
   if (!btn) return;
   const book = await db.getBook(btn.dataset.id);
   if (!book) return;
-  const ok = confirm(`Supprimer « ${book.title} » de cet appareil ?\n\nLe tome sera effacé de cet appareil et ne pourra pas être récupéré ici : il faudra le rajouter. Ta progression reste dans la synchro.`);
+  const ok = await ask({
+    title: `Supprimer « ${book.title} » ?`,
+    text: 'Le tome sera effacé de cet appareil et ne pourra pas être récupéré ici : il faudra le rajouter. Ta progression reste dans la synchro.',
+    ok: 'Supprimer', danger: true,
+  });
   if (!ok) return;
   try {
     await db.deleteBook(book.id);
@@ -964,7 +1016,7 @@ syncDialog.addEventListener('click', (e) => {
 $('#syncForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const token = $('#syncToken').value.trim();
-  if (!token) return;
+  if (!token) return $('#syncToken').focus();
   $('#syncToken').value = '';
   const changed = await connect(token);
   if (sync.status === 'error') {
@@ -978,8 +1030,12 @@ $('#syncForm').addEventListener('submit', async (e) => {
 });
 
 $('#syncNowBtn').addEventListener('click', runSync);
-$('#syncOffBtn').addEventListener('click', () => {
-  if (!confirm("Désactiver la synchro sur cet appareil ? Ta progression reste enregistrée ici et sur GitHub.")) return;
+$('#syncOffBtn').addEventListener('click', async () => {
+  const ok = await ask({
+    title: 'Désactiver la synchro ?', text: 'Seulement sur cet appareil. Ta progression reste enregistrée ici et sur GitHub.',
+    ok: 'Désactiver', danger: true,
+  });
+  if (!ok) return;
   disconnect();
   showSyncState();
 });
