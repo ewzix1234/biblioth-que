@@ -44,17 +44,10 @@
         <h2 class="row-title">En cours</h2>
         <div id="readingRow" class="row"></div>
       </section>
-      <section id="doneSection" hidden>
-        <h2 class="row-title">Terminés</h2>
-        <div id="doneRow" class="row"></div>
-      </section>
-      <section id="toReadSection" hidden>
-        <h2 class="row-title">À lire</h2>
-        <div id="grid" class="grid"></div>
-      </section>
+      <div id="seriesRows"></div>
       <div id="empty" class="empty" hidden>
         <p class="empty-title">Ta bibliothèque est vide</p>
-        <p class="empty-text">Ajoute un PDF ou un dossier d'images pour commencer.</p>
+        <p class="empty-text">Ajoute un CBZ, un PDF ou un dossier d'images pour commencer.</p>
         <button class="btn-accent" type="button" data-action="add">Ajouter une lecture</button>
       </div>
     </main>
@@ -74,9 +67,9 @@
 
       <label class="btn-big" for="fileInput">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M12 18v-6M9 15l3-3 3 3"/></svg>
-        <span><b id="fileBtnTitle">Choisir des PDF ou des images</b><small id="fileBtnHint">Plusieurs images choisies = un seul tome</small></span>
+        <span><b id="fileBtnTitle">Choisir des fichiers</b><small id="fileBtnHint">CBZ ou PDF : un fichier = un tome. Plusieurs images = un seul tome</small></span>
       </label>
-      <input id="fileInput" type="file" accept="application/pdf,.pdf,image/*" multiple hidden>
+      <input id="fileInput" type="file" accept=".cbz,.zip,application/vnd.comicbook+zip,application/zip,application/pdf,.pdf,image/*" multiple hidden>
 
       <div class="or"><span>ou</span></div>
 
@@ -117,13 +110,27 @@
       </div>
 
       <details id="manageBox" class="manage">
-        <summary>Supprimer des lectures</summary>
-        <p class="sheet-text">Supprime le tome de cet appareil seulement. Ta progression reste dans la synchro : si tu le rajoutes, il reprendra à la même page.</p>
+        <summary>Modifier ou supprimer des lectures</summary>
+        <p class="sheet-text">Le crayon change le titre, la série ou le numéro. La corbeille supprime le tome de cet appareil seulement. Ta progression reste dans la synchro : si tu le rajoutes, il reprendra à la même page.</p>
         <ul id="manageList" class="manage-list"></ul>
       </details>
 
       <button class="btn-ghost" type="button" data-action="close-sync">Fermer</button>
     </div>
+  </div>
+
+  <!-- Edit title / series / number -->
+  <div id="editDialog" class="sheet" hidden>
+    <div class="sheet-backdrop" data-action="close-edit"></div>
+    <form id="editForm" class="sheet-panel edit-form" role="dialog" aria-modal="true" aria-labelledby="editTitle" novalidate>
+      <h2 id="editTitle">Modifier</h2>
+      <label>Titre<input id="editName" type="text" autocomplete="off" required></label>
+      <label>Série<input id="editSeries" type="text" autocomplete="off" placeholder="ex. Blue Lock (vide = Autres lectures)"></label>
+      <label>Numéro du tome<input id="editNumber" type="text" inputmode="decimal" autocomplete="off" placeholder="ex. 19"></label>
+      <p id="editError" class="edit-error" hidden></p>
+      <button class="btn-accent" type="submit">Enregistrer</button>
+      <button class="btn-ghost" type="button" data-action="close-edit">Annuler</button>
+    </form>
   </div>
 
   <!-- Import progress / messages -->
@@ -144,7 +151,7 @@
       <button class="icon-btn" type="button" data-action="close-reader" aria-label="Retour à la bibliothèque">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
       </button>
-      <button id="readerTitle" class="reader-title" type="button" title="Renommer"></button>
+      <button id="readerTitle" class="reader-title" type="button" title="Titre, série, numéro"></button>
       <button id="dirBtnReader" class="pill-btn" type="button" title="Sens de lecture"></button>
       <button id="layoutBtn" class="icon-btn" type="button" aria-label="Une page / deux pages" title="Une page / deux pages">
         <svg class="i-single" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="4" width="10" height="16" rx="1.5"/></svg>

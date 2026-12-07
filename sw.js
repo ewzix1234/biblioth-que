@@ -1,5 +1,5 @@
 // Keeps the app working offline. Bump VERSION after each update.
-const VERSION = 'v12';
+const VERSION = 'v13';
 const CACHE = `bibliotheque-${VERSION}`;
 const FILES = [
   './',
@@ -10,7 +10,7 @@ const FILES = [
   'spreads.js',
   'sync.js',
   'manifest.webmanifest',
-  'vendor/pdf.min.mjs',
+  'vendor/fflate.mjs', 'vendor/pdf.min.mjs',
   'vendor/pdf.worker.min.mjs',
   'icons/favicon.png',
   'icons/apple-touch-icon.png',

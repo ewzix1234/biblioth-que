@@ -66,7 +66,7 @@ export async function deleteBook(id) {
 }
 
 // Fields shared between devices by the sync (see sync.js).
-export const SYNCED_FIELDS = ['title', 'page', 'finished', 'finishedAt', 'lastReadAt', 'rtl'];
+export const SYNCED_FIELDS = ['title', 'series', 'number', 'page', 'finished', 'finishedAt', 'lastReadAt', 'rtl'];
 const listeners = new Set();
 export const onSyncedChange = (fn) => listeners.add(fn);
 

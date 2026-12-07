@@ -234,7 +234,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   background: var(--surface); box-shadow: var(--shadow); border: 1px solid var(--line);
   display: flex; flex-direction: column; gap: 10px;
 }
-.toast p { margin: 0; font-size: 15px; }
+.toast p { margin: 0; font-size: 15px; white-space: pre-line; }
 .toast.error { border-color: #e5484d; }
 .toast .btn-ghost { align-self: flex-end; }
 .bar { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
@@ -301,3 +301,19 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   border-radius: 50%; animation: spin .8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- Series rows ---------- */
+.row-title .row-count { margin-left: 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.manage-list .edit { width: 40px; height: 40px; flex: none; border: 0; border-radius: 50%; background: transparent; color: var(--muted); display: grid; place-items: center; }
+.manage-list .edit:hover { background: var(--surface); color: var(--text); }
+.manage-list .edit svg, .manage-list .del svg { width: 20px; height: 20px; }
+
+/* ---------- Edit sheet ---------- */
+.edit-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+.edit-form input {
+  min-height: 44px; padding: 0 14px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text);
+  font-size: 16px;
+}
+.edit-form input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.edit-error { margin: 0; color: #e5484d; font-size: 14px; }

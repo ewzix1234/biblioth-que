@@ -2,6 +2,7 @@ import * as pdfjs from './vendor/pdf.min.mjs';
 import * as db from './db.js';
 import { analyze, groupPages } from './spreads.js';
 import { sync, syncNow, connect, disconnect, fingerprint } from './sync.js';
+import { unzip } from './vendor/fflate.mjs';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs', import.meta.url).href;
 
@@ -22,25 +23,75 @@ $('#themeBtn').addEventListener('click', () => {
 // A book is "in progress" once opened and not finished.
 const isReading = (b) => !b.finished && (b.page > 1 || b.lastReadAt > 0);
 
+// Sorts like a human: "2.jpg" before "10.jpg", "Chapitre 2/…" before "Chapitre 10/…".
+const collator = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
+
+// "Blue Lock Tome 19" -> { series: "Blue Lock", number: 19 }. No number found -> no series.
+function parseSeries(title) {
+  const t = String(title || '').trim();
+  const num = (x) => Number(x.replace(',', '.'));
+  let m = t.match(/^(.*?)[\s\-–:,]*(?:\b(?:tomes?|vol(?:ume)?|t|v|n°|no|chapitre|chap|ch)\.?\s*|#\s*)(\d+(?:[.,]\d+)?)\b/i);
+  if (!m) m = t.match(/^(.*?\D)[\s\-–:,#]*(\d+(?:[.,]\d+)?)$/);
+  const series = m?.[1].replace(/[\s\-–:,#]+$/, '').trim();
+  if (!m || !series) return { series: '', number: null };
+  return { series, number: num(m[2]) };
+}
+
+// Series and number of a book: as saved (import or edit), else guessed from its title.
+function infoOf(b) {
+  const guess = parseSeries(b.title);
+  return {
+    series: b.series !== undefined ? b.series : guess.series,
+    number: b.number !== undefined ? b.number : guess.number,
+  };
+}
+const seriesKey = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const numberText = (n) => String(n).replace('.', ',');
+
 async function renderLibrary() {
   const books = await db.allBooks();
   const reading = books.filter(isReading).sort((a, b) => b.lastReadAt - a.lastReadAt);
-  const done = books.filter((b) => b.finished).sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0));
-  const toRead = books.filter((b) => !b.finished && !isReading(b)).sort((a, b) => b.addedAt - a.addedAt);
+  $('#readingRow').replaceChildren(...reading.map((b) => bookCard(b, { resume: true })));
+  $('#readingSection').hidden = reading.length === 0;
 
-  fill('reading', $('#readingRow'), reading, { resume: true });
-  fill('toRead', $('#grid'), toRead);
-  fill('done', $('#doneRow'), done);
+  // One row per series, tomes in order; books without a series go last.
+  const groups = new Map();
+  for (const b of books) {
+    const { series, number } = infoOf(b);
+    const key = series ? seriesKey(series) : '';
+    if (!groups.has(key)) groups.set(key, { name: series || 'Autres lectures', items: [] });
+    groups.get(key).items.push({ b, number, series });
+  }
+  const keys = [...groups.keys()].sort((a, b) => (a === '') - (b === '') || collator.compare(groups.get(a).name, groups.get(b).name));
+
+  $('#seriesRows').replaceChildren(...keys.map((key) => {
+    const { items } = groups.get(key);
+    items.sort((x, y) => (x.number ?? Infinity) - (y.number ?? Infinity) || collator.compare(x.b.title, y.b.title));
+    const name = key ? items[0].series : 'Autres lectures'; // spelled like its first tome
+    const section = document.createElement('section');
+    const h = document.createElement('h2');
+    h.className = 'row-title';
+    h.textContent = name;
+    const read = items.filter((x) => x.b.finished).length;
+    if (key && items.length > 1) {
+      const count = document.createElement('span');
+      count.className = 'row-count';
+      count.textContent = read === items.length ? 'Tout lu' : `${read} / ${items.length} lus`;
+      h.append(count);
+    }
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.append(...items.map((x) => bookCard(x.b, { short: Boolean(key) && x.number != null, number: x.number })));
+    section.append(h, row);
+    // Start the row at the first tome not read yet.
+    const first = items.findIndex((x) => !x.b.finished);
+    if (first > 0) requestAnimationFrame(() => { row.scrollLeft = row.children[first].offsetLeft - row.children[0].offsetLeft; });
+    return section;
+  }));
   $('#empty').hidden = books.length > 0;
 }
 
-// Fills one row of the library and hides it when empty.
-function fill(name, box, books, { resume = false } = {}) {
-  box.replaceChildren(...books.map((b) => bookCard(b, resume)));
-  $(`#${name}Section`).hidden = books.length === 0;
-}
-
-function bookCard(book, withResume) {
+function bookCard(book, { resume: withResume = false, short = false, number = null } = {}) {
   if (!coverUrls.has(book.id) && book.cover) coverUrls.set(book.id, URL.createObjectURL(book.cover));
   const card = document.createElement('button');
   card.type = 'button';
@@ -78,7 +129,8 @@ function bookCard(book, withResume) {
 
   const title = document.createElement('p');
   title.className = 'card-title';
-  title.textContent = book.title;
+  title.textContent = short ? `Tome ${numberText(number)}` : book.title;
+  if (short) card.title = book.title;
   const sub = document.createElement('p');
   sub.className = 'card-sub';
   sub.textContent = book.finished ? `Lu · ${book.pages} pages`
@@ -113,27 +165,34 @@ const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platfor
 // iPhone/iPad cannot pick a whole folder: hide that button there.
 if (isIOS || !('webkitdirectory' in document.createElement('input'))) {
   $('#dirBtn').hidden = true;
-  $('#fileBtnHint').textContent = 'Pour un manga : ouvre son dossier et sélectionne toutes les images';
+  $('#fileBtnHint').textContent = 'CBZ ou PDF : un fichier = un tome. Ou sélectionne toutes les images d\'un tome';
 }
+// iPhone/iPad grey out .cbz files when a filter is set: show every file there.
+if (isIOS) $('#fileInput').removeAttribute('accept');
 
-// PDFs and images picked one by one. Each PDF = one book; all images together = one book.
+// Files picked: each CBZ / PDF = one book; all loose images together = one book.
+const isCbz = (f) => /\.(cbz|zip)$/i.test(f.name) || /zip/.test(f.type);
+const isPdfFile = (f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+
 $('#fileInput').addEventListener('change', async (e) => {
-  const files = [...e.target.files];
+  const files = [...e.target.files].sort((x, y) => collator.compare(x.name, y.name));
   e.target.value = '';
   if (!files.length) return;
   hideAdd();
-  const pdfs = files.filter((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
-  const images = files.filter(isImage);
-  if (!pdfs.length && !images.length) return fail("Aucun PDF ni aucune image dans ta sélection.");
-  const jobs = pdfs.length + (images.length ? 1 : 0);
+  const books = files.filter((f) => isCbz(f) || isPdfFile(f));
+  const images = files.filter((f) => !isCbz(f) && !isPdfFile(f) && isImage(f));
+  if (!books.length && !images.length) return fail('Aucun CBZ, PDF ou image dans ta sélection.');
+  const jobs = books.length + (images.length ? 1 : 0);
+  const failed = [];
   let n = 0;
-  for (const f of pdfs) {
+  for (const f of books) {
     const label = jobs > 1 ? `(${++n}/${jobs}) ` : '';
     try {
-      progress(`${label}Lecture de « ${f.name} »…`, 0.1);
-      await importPdf(new Uint8Array(await f.arrayBuffer()), f.name, label);
+      progress(`${label}Lecture de « ${f.name} »…`, 0.05);
+      if (isCbz(f)) await importCbz(f, label);
+      else await importPdf(new Uint8Array(await f.arrayBuffer()), f.name, label);
     } catch (err) {
-      return fail(`${label}« ${f.name} » n'a pas été ajouté. ${err.message}`);
+      failed.push(`« ${f.name} » : ${err.message}`);
     }
   }
   if (images.length) {
@@ -144,10 +203,12 @@ $('#fileInput').addEventListener('change', async (e) => {
       const title = cleanTitle(prompt('Nom de ce tome :', guess === 'Sans titre' ? '' : guess) || '') || guess;
       await importImages(images, title, label);
     } catch (err) {
-      return fail(`${label}Les images n'ont pas été ajoutées. ${err.message}`);
+      failed.push(`Les images : ${err.message}`);
     }
   }
-  done(jobs > 1 ? `${jobs} lectures ajoutées.` : 'Lecture ajoutée.');
+  const added = jobs - failed.length;
+  if (!failed.length) return done(jobs > 1 ? `${jobs} lectures ajoutées.` : 'Lecture ajoutée.');
+  fail(`${added ? `${added} ajoutée${added > 1 ? 's' : ''}. ` : ''}Pas ajouté${failed.length > 1 ? 's' : ''} :\n${failed.join('\n')}`);
 });
 
 // A whole folder (Mac/PC): one book, named after the folder.
@@ -185,8 +246,6 @@ function cleanTitle(raw) {
   return t.charAt(0).toUpperCase() + t.slice(1);
 }
 
-// Sorts like a human: "2.jpg" before "10.jpg", "Chapitre 2/…" before "Chapitre 10/…".
-const collator = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
 const pathOf = (f) => f.webkitRelativePath || f.name;
 
 async function importImages(files, title, label = '') {
@@ -199,29 +258,80 @@ async function importImages(files, title, label = '') {
     progress(`${label}Lecture des images… ${i + 1} / ${files.length}`, 0.05 + 0.8 * (i / files.length));
     try {
       const f = files[i];
-      pages.push(new Blob([await f.arrayBuffer()], { type: f.type || 'image/jpeg' }));
+      pages.push(new Blob([await f.arrayBuffer()], { type: f.type || mimeOf(f.name) }));
     } catch {
       throw new Error(`L'image « ${files[i].name} » n'a pas pu être lue.`);
     }
   }
+  await savePages(pages, { title, ...parseSeries(title) }, label);
+}
 
+const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp' };
+const mimeOf = (name) => MIME[name.split('.').pop().toLowerCase()] || 'image/jpeg';
+
+// A CBZ is a zip of images (plus sometimes a ComicInfo.xml with the series and number).
+async function importCbz(file, label = '') {
+  const data = new Uint8Array(await file.arrayBuffer());
+  progress(`${label}Ouverture de « ${file.name} »…`, 0.3);
+  let entries;
+  try {
+    entries = await new Promise((resolve, reject) => unzip(data, {
+      filter: (f) => !/(^|\/)(__MACOSX|\.)/.test(f.name) && (IMAGE_RE.test(f.name) || /(^|\/)comicinfo\.xml$/i.test(f.name)),
+    }, (err, out) => (err ? reject(err) : resolve(out))));
+  } catch {
+    throw new Error('Le fichier est abîmé ou incomplet : il ne peut pas être ouvert.');
+  }
+  const names = Object.keys(entries).filter((n) => IMAGE_RE.test(n)).sort((a, b) => collator.compare(a, b));
+  if (!names.length) throw new Error("Il n'y a aucune image dedans.");
+  const empty = names.find((n) => !entries[n].length);
+  if (empty) throw new Error(`L'image « ${empty} » est vide : le fichier est incomplet.`);
+  const pages = names.map((n) => new Blob([entries[n]], { type: mimeOf(n) }));
+
+  let title = cleanTitle(file.name) || 'Sans titre';
+  let info = parseSeries(title);
+  const xmlName = Object.keys(entries).find((n) => /comicinfo\.xml$/i.test(n));
+  if (xmlName) {
+    try {
+      const xml = new DOMParser().parseFromString(new TextDecoder().decode(entries[xmlName]), 'application/xml');
+      const get = (tag) => xml.getElementsByTagName(tag)[0]?.textContent.trim() || '';
+      const series = get('Series');
+      const number = Number(get('Number').replace(',', '.'));
+      if (series && get('Number') && !Number.isNaN(number)) {
+        info = { series, number };
+        title = `${series} Tome ${numberText(number)}`;
+      }
+    } catch { /* bad ComicInfo: keep the file name */ }
+  }
+  await savePages(pages, { title, ...info }, label, names[0]);
+}
+
+// Saves a book made of images: cover, fingerprint, then pages + info in one go.
+async function savePages(pages, { title, series, number }, label = '', firstName = '') {
   progress(`${label}Création de la couverture…`, 0.88);
   let cover;
   try {
     cover = await coverFromImage(pages[0]);
   } catch {
-    throw new Error(`La première image (« ${files[0].name} ») est illisible.`);
+    throw new Error(`La première image${firstName ? ` (« ${firstName} »)` : ''} est illisible.`);
   }
+  const key = await keyOf(pages[0], pages.length);
+  await ensureNew(key);
 
   progress(`${label}Enregistrement…`, 0.95);
   const now = Date.now();
   await db.addBook({
-    id: newId(), type: 'images', title, pages: pages.length, page: 1, cover,
-    size: pages.reduce((s, p) => s + p.size, 0), addedAt: now, lastReadAt: 0,
-    key: await keyOf(pages[0], pages.length),
+    id: newId(), type: 'images', title, series, number, pages: pages.length, page: 1, cover,
+    size: pages.reduce((s, p) => s + p.size, 0), addedAt: now, lastReadAt: 0, key,
   }, pages);
   await renderLibrary();
   runSync(); // picks up the progress made on another device, if any
+}
+
+// The same tome added twice would show twice: refuse it with a clear message.
+async function ensureNew(key) {
+  if (!key) return;
+  const twin = (await db.allBooks()).find((b) => b.key === key);
+  if (twin) throw new Error(`Ce tome est déjà dans ta bibliothèque (« ${twin.title} »).`);
 }
 
 // Fingerprint used by the sync to recognise the same book on another device.
@@ -330,11 +440,13 @@ async function importPdf(bytes, nameHint, label = '') {
     progress(`${label}Création de la couverture…`, 0.85);
     const cover = await renderCover(pdf);
 
+    const key = await keyOf(blob, pages);
+    await ensureNew(key);
     progress(`${label}Enregistrement…`, 0.95);
     const now = Date.now();
     await db.addBook({
-      id: newId(), type: 'pdf', title, pages, page: 1, cover, size: blob.size, addedAt: now, lastReadAt: 0,
-      key: await keyOf(blob, pages),
+      id: newId(), type: 'pdf', title, ...parseSeries(title), pages, page: 1, cover, size: blob.size,
+      addedAt: now, lastReadAt: 0, key,
     }, blob);
   } finally {
     task.destroy();
@@ -664,13 +776,51 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// Tap the title to rename the book.
-$('#readerTitle').addEventListener('click', async () => {
-  const name = prompt('Nom de cette lecture :', state.book.title)?.trim();
-  if (!name) return;
-  state.book.title = name;
-  $('#readerTitle').textContent = name;
-  await db.updateBook(state.book.id, { title: name });
+// Tap the title to change title / series / number.
+$('#readerTitle').addEventListener('click', () => openEdit(state.book.id));
+
+/* ---- Edit title, series and number (reader title, or pencil in the settings) ---- */
+
+const editDialog = $('#editDialog');
+let editingId = null;
+
+async function openEdit(id) {
+  const book = await db.getBook(id);
+  if (!book) return;
+  editingId = id;
+  const { series, number } = infoOf(book);
+  $('#editName').value = book.title;
+  $('#editSeries').value = series;
+  $('#editNumber').value = number == null ? '' : numberText(number);
+  $('#editError').hidden = true;
+  editDialog.hidden = false;
+}
+
+editDialog.addEventListener('click', (e) => {
+  if (e.target.closest('[data-action=close-edit]')) editDialog.hidden = true;
+});
+
+$('#editForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const showError = (text) => { $('#editError').textContent = text; $('#editError').hidden = false; };
+  const title = $('#editName').value.trim();
+  const series = $('#editSeries').value.trim().replace(/\s+/g, ' ');
+  const rawNumber = $('#editNumber').value.trim().replace(',', '.');
+  const number = rawNumber === '' ? null : Number(rawNumber);
+  if (!title) return showError('Le titre ne peut pas être vide.');
+  if (number !== null && (Number.isNaN(number) || number < 0)) return showError('Le numéro doit être un nombre, par exemple 19.');
+  try {
+    await db.updateBook(editingId, { title, series, number });
+  } catch {
+    return showError("L'enregistrement n'a pas marché. Réessaie.");
+  }
+  editDialog.hidden = true;
+  if (state.book?.id === editingId) {
+    Object.assign(state.book, { title, series, number });
+    $('#readerTitle').textContent = title;
+  }
+  if (!syncDialog.hidden) await renderManageList();
+  if ($('#reader').hidden) await renderLibrary();
 });
 
 slider.addEventListener('input', () => {
@@ -778,12 +928,20 @@ async function renderManageList() {
     del.dataset.id = b.id;
     del.setAttribute('aria-label', `Supprimer ${b.title}`);
     del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
-    li.append(img, info, del);
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'edit';
+    edit.dataset.id = b.id;
+    edit.setAttribute('aria-label', `Modifier ${b.title}`);
+    edit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>';
+    li.append(img, info, edit, del);
     return li;
   }));
 }
 
 $('#manageList').addEventListener('click', async (e) => {
+  const editBtn = e.target.closest('.edit');
+  if (editBtn) return openEdit(editBtn.dataset.id);
   const btn = e.target.closest('.del');
   if (!btn) return;
   const book = await db.getBook(btn.dataset.id);
