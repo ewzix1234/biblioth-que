@@ -5,6 +5,9 @@
 // edge where the two halves would touch. If the drawing continues across that
 // edge, the strips look alike. Calibrated on a real manga volume.
 
+// Raise it when the detection changes: books analysed by an older one are redone once.
+export const SPREADS_VERSION = 2;
+
 const H = 300; // pages are shrunk to this height for the comparison
 
 async function edges(blob) {
@@ -35,22 +38,33 @@ const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length;
 const spreadOf = (a) => { const m = mean(a); return Math.sqrt(mean(a.map((v) => (v - m) ** 2))); };
 const whiteShare = (a) => a.filter((v) => v > 235).length / a.length;
 
-// Lower = more likely the same drawing. null = cannot be a cut drawing
+// Compares two touching edges. d = average difference (lower = more alike),
+// c = correlation (1 = same pattern). null = cannot be a cut drawing
 // (plain margin or flat colour on that edge).
 function score(a, b) {
-  if (spreadOf(a) < 15 || spreadOf(b) < 15) return null;
-  if (Math.max(whiteShare(a), whiteShare(b)) > 0.8) return null;
-  return mean(a.map((v, i) => Math.abs(v - b[i])));
+  const sa = spreadOf(a);
+  const sb = spreadOf(b);
+  if (sa < 15 || sb < 15) return null;
+  const white = Math.max(whiteShare(a), whiteShare(b));
+  if (white > 0.9) return null;
+  const ma = mean(a);
+  const mb = mean(b);
+  return {
+    white,
+    d: mean(a.map((v, i) => Math.abs(v - b[i]))),
+    c: mean(a.map((v, i) => (v - ma) * (b[i] - mb))) / (sa * sb),
+  };
 }
 
-// Keeps the clear matches, plus the weaker ones that start on the same side
-// (odd/even page) as the clear ones: within one volume, cut drawings always do.
+// Keeps the clear matches, plus the weaker ones that fall on the same side of the
+// printed book as the clear ones: within one volume, cut drawings always do.
+// side = odd/even position in the printed book (a full double image counts for two pages).
 function pick(scores) {
-  const strong = scores.filter((s) => s.d < 22);
+  const strong = scores.filter((s) => s.d < 22 && s.white <= 0.8);
   if (!strong.length) return [];
-  const odd = strong.filter((s) => s.p % 2 === 1).length;
-  const parity = odd * 2 >= strong.length ? 1 : 0;
-  return scores.filter((s) => s.d < 38 && s.p % 2 === parity).map((s) => s.p);
+  const odd = strong.filter((s) => s.side === 1).length;
+  const side = odd * 2 >= strong.length ? 1 : 0;
+  return scores.filter((s) => s.side === side && ((s.d < 38 && s.white <= 0.8) || (s.c > 0.35 && s.d < 60))).map((s) => s.p);
 }
 
 // Returns the first page of each cut drawing, for both reading directions,
@@ -66,40 +80,58 @@ export async function analyze(images, onProgress) {
   }
   const rtl = [];
   const ltr = [];
+  let wideBefore = 0;
   for (let i = 0; i < e.length - 1; i++) {
+    if (e[i].wide) wideBefore++;
     if (e[i].wide || e[i + 1].wide) continue;
+    const at = { p: i + 1, side: (i + 1 + wideBefore) % 2 };
     // Manga: page n is on the right, n+1 on the left, they touch at n's left edge.
     const r = score(e[i].left, e[i + 1].right);
-    if (r !== null) rtl.push({ p: i + 1, d: r });
+    if (r !== null) rtl.push({ ...at, ...r });
     const l = score(e[i].right, e[i + 1].left);
-    if (l !== null) ltr.push({ p: i + 1, d: l });
+    if (l !== null) ltr.push({ ...at, ...l });
   }
   return {
+    v: SPREADS_VERSION,
     rtl: pick(rtl),
     ltr: pick(ltr),
     wide: e.map((x, i) => (x.wide ? i + 1 : 0)).filter(Boolean),
   };
 }
 
+// Direction in which the book was printed, according to its cut drawings:
+// 'rtl' (manga), 'ltr', or null when there are too few of them to tell.
+export function printedDirection(spreads) {
+  const r = spreads?.rtl.length || 0;
+  const l = spreads?.ltr.length || 0;
+  if (r >= 3 && r > l * 1.5) return 'rtl';
+  if (l >= 3 && l > r * 1.5) return 'ltr';
+  return null;
+}
+
 // Groups the pages into what is shown at once.
-// Double mode: cover alone, then pairs, realigned so cut drawings stay together.
 // Single mode: one page, except the two halves of a cut drawing.
+// Double mode: always two pages, paired as in the printed book. The cut drawings tell
+// which page starts a pair; without any, the cover is alone.
 export function groupPages(total, { double, cut = [], wide = [] }) {
+  const groups = [];
   const starts = new Set(cut);
-  const wides = new Set(wide);
-  const groups = [[1]];
-  let i = 2;
-  while (i <= total) {
-    if (starts.has(i) && i < total) {
-      groups.push([i, i + 1]);
-      i += 2;
-    } else if (!double || wides.has(i) || wides.has(i + 1) || starts.has(i + 1) || i === total) {
-      groups.push([i]);
-      i += 1;
-    } else {
-      groups.push([i, i + 1]);
-      i += 2;
+  // Pages between two full double images are paired independently.
+  const addRun = (from, to) => {
+    const known = cut.find((p) => p >= from && p < to);
+    const first = known ?? (from === 1 ? 2 : from);
+    for (let i = from; i <= to;) {
+      const pair = i < to && (starts.has(i) || (double && (i - first) % 2 === 0 && !starts.has(i + 1)));
+      groups.push(pair ? [i, i + 1] : [i]);
+      i += pair ? 2 : 1;
     }
+  };
+  let from = 1;
+  for (const w of wide) {
+    addRun(from, w - 1);
+    groups.push([w]);
+    from = w + 1;
   }
+  addRun(from, total);
   return groups;
 }

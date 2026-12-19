@@ -1,6 +1,6 @@
 import * as pdfjs from './vendor/pdf.min.mjs';
 import * as db from './db.js';
-import { analyze, groupPages } from './spreads.js';
+import { analyze, groupPages, printedDirection, SPREADS_VERSION } from './spreads.js';
 import { sync, syncNow, connect, disconnect, fingerprint } from './sync.js';
 import { unzip } from './vendor/fflate.mjs';
 
@@ -624,11 +624,10 @@ const isOpen = () => Boolean(state.pdf || state.images);
 
 /* ---- One page or two pages side by side ---- */
 
-// Saved choice; without one, two pages on wide screens (MacBook, PC) and one page elsewhere.
+// Saved choice: one page (two only for a drawing that covers both), or always two. One page by default.
 let layoutPref = null;
 try { layoutPref = localStorage.getItem('layout'); } catch {}
-const isWide = () => innerWidth >= 900 && innerWidth > innerHeight * 1.15;
-const isDouble = () => (layoutPref ? layoutPref === 'double' : isWide());
+const isDouble = () => layoutPref === 'double';
 
 // Which pages are shown together (see spreads.js). Rebuilt when the mode,
 // the direction or the detection of cut drawings changes.
@@ -636,14 +635,14 @@ function regroup() {
   const s = state.book.spreads;
   const groups = groupPages(state.book.pages, {
     double: isDouble(),
-    cut: s ? (isRtl() ? s.rtl : s.ltr) : [],
+    cut: s ? (isPrintedRtl() ? s.rtl : s.ltr) : [],
     wide: s?.wide || [],
   });
   state.groupOf = [];
   for (const g of groups) for (const p of g) state.groupOf[p] = g;
   state.groupKey = layoutKey();
 }
-const layoutKey = () => `${isDouble()}-${isRtl()}-${Boolean(state.book.spreads)}`;
+const layoutKey = () => `${isDouble()}-${isPrintedRtl()}-${state.book.spreads?.v}-${Boolean(state.book.spreads)}`;
 
 function spread(n) {
   if (state.groupKey !== layoutKey()) regroup();
@@ -653,7 +652,7 @@ function spread(n) {
 // Looks for drawings cut in two the first time an image book is opened (a few seconds,
 // in the background), then remembers the result.
 async function detectSpreads(book) {
-  if (book.type !== 'images' || book.spreads) return;
+  if (book.type !== 'images' || book.spreads?.v === SPREADS_VERSION) return;
   try {
     const found = await analyze(state.images);
     if (state.book !== book) return; // reader closed meanwhile
@@ -677,6 +676,12 @@ function step(dir) {
 // Manga direction (right to left) by default for image folders, book direction for PDFs.
 // Each book keeps its own choice.
 const isRtl = () => state.book.rtl ?? state.book.type === 'images';
+// Side by side, pages follow the printed book when its drawings tell the direction,
+// so the Manga/Livre button can never put the two halves of a drawing the wrong way round.
+const isPrintedRtl = () => {
+  const printed = printedDirection(state.book.spreads);
+  return printed ? printed === 'rtl' : isRtl();
+};
 // Going "left" means forward in a manga, back in a book.
 const stepToward = (side) => step((side === 'left') === isRtl() ? 1 : -1);
 
@@ -750,7 +755,7 @@ async function showPage(n) {
     const ctx = off.getContext('2d');
     ctx.imageSmoothingQuality = 'high';
     let x = 0;
-    const ordered = isRtl() ? [...pages].reverse() : pages; // manga: first page on the right
+    const ordered = isPrintedRtl() ? [...pages].reverse() : pages; // manga: first page on the right
     await Promise.all(ordered.map((p) => {
       const w = (p.w / p.h) * h;
       const at = x;

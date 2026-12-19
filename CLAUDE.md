@@ -16,6 +16,9 @@ The owner is not a developer: answer in French, short, no jargon.
 - Broken or incomplete imports show a clear error. They are never added silently.
 - Sync: private GitHub Gist (`bibliotheque-sync.json`); the owner pastes their own token. Never type a real token yourself. An unreadable Gist file stops the sync instead of being overwritten.
 - Dark mode by default, light mode available. Manga direction (right to left) is set per book.
+- Two page modes (button in the reader, remembered on the device): "one page" (default everywhere), which shows two pages only for a real double-page drawing, and "always two pages", paired as in the printed book (the detected drawings give the odd/even side; without any, the cover is alone).
+- The Manga/Livre button only changes which way the arrows go. Side by side, pages follow the direction found in the drawings, so the halves are never swapped.
+- Detection (`spreads.js`) was calibrated on Blue Lock tomes 21, 24 and 28. Raise `SPREADS_VERSION` when changing it: books are then re-analysed once when opened.
 
 ## Structure
 

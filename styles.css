@@ -99,7 +99,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 
 /* Horizontal rows ("En cours", one per series) */
 .row {
-  display: flex; gap: 14px;
+  display: flex; gap: 14px; align-items: flex-start; /* covers stay level whatever the title length */
   overflow-x: auto; overscroll-behavior-x: contain;
   scroll-snap-type: x proximity; scrollbar-width: none;
   margin: 0 -20px; padding: 4px 20px 10px;
