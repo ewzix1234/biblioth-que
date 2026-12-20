@@ -1,5 +1,5 @@
 // Keeps the app working offline. Bump VERSION after each update.
-const VERSION = 'v20';
+const VERSION = 'v21';
 const CACHE = `bibliotheque-${VERSION}`;
 const FILES = [
   './',
@@ -18,8 +18,18 @@ const FILES = [
   'icons/icon-512.png',
 ];
 
+// The ?v= makes sure that all files come from this version, not from a server cache.
+async function download() {
+  const cache = await caches.open(CACHE);
+  await Promise.all(FILES.map(async (f) => {
+    const res = await fetch(`${f}?v=${VERSION}`, { cache: 'reload' });
+    if (!res.ok) throw new Error(`${f}: ${res.status}`);
+    await cache.put(f, res);
+  }));
+}
+
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
+  e.waitUntil(download().then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -30,19 +40,14 @@ self.addEventListener('activate', (e) => {
   );
 });
 
-// App files: network first (to get updates), cache if offline.
+// App files: from this device at once, so a bad connection never delays the start.
+// Updates arrive through a new VERSION, downloaded in the background.
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request, { cache: 'no-cache' }) // always check for a newer version
-      .then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(e.request, copy));
-        }
-        return res;
-      })
-      .catch(() => caches.match(e.request, { ignoreSearch: true })),
+    caches.open(CACHE)
+      .then((c) => c.match(e.request, { ignoreSearch: true }))
+      .then((hit) => hit || fetch(e.request)),
   );
 });

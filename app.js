@@ -569,14 +569,17 @@ const slider = $('#pageSlider');
 // running PDF renders, and which pages are shown together (groupOf).
 const state = {
   book: null, pdf: null, loading: null, images: null, page: 1,
-  tasks: [], token: 0, groupOf: [], groupKey: null,
+  tasks: [], token: 0, groupOf: [], groupKey: null, next: null,
 };
 
-async function openReader(id) {
+// fromReader: the reader is already open (next tome), so it must not add a history step.
+async function openReader(id, { fromReader = false } = {}) {
   const book = await db.getBook(id);
   const file = await db.getFile(id);
   if (!book || !file) return fail('Cette lecture est introuvable sur cet appareil.');
+  if (fromReader && readerEl.hidden) return; // closed meanwhile
 
+  releaseBook();
   state.book = book;
   // Resume where we stopped; a book finished and left at its end starts again from page 1.
   const atEnd = (book.page || 1) >= book.pages - 1;
@@ -587,7 +590,8 @@ async function openReader(id) {
   canvas.width = canvas.height = 0;
   readerEl.hidden = false;
   document.body.style.overflow = 'hidden';
-  history.pushState({ reader: id }, '');
+  if (fromReader) history.replaceState({ reader: id }, '');
+  else history.pushState({ reader: id }, '');
   showUi();
 
   if (book.type === 'images') {
@@ -603,8 +607,52 @@ async function openReader(id) {
   }
   state.groupKey = null;
   showPage(state.page);
+  findNext();
   db.updateBook(id, { lastReadAt: Date.now() });
   detectSpreads(book);
+}
+
+// Forgets the open book and stops what is still being drawn.
+function releaseBook() {
+  state.token++;
+  state.tasks.forEach((t) => t.cancel());
+  state.tasks = [];
+  state.loading?.destroy();
+  state.pdf = state.book = state.loading = state.images = state.next = null;
+  $('#nextBtn').hidden = true;
+}
+
+/* ---- Last page: next tome of the series ---- */
+
+// Next tome = the first one not finished with a higher number in the same series.
+async function findNext() {
+  const { book } = state;
+  const { series, number } = infoOf(book);
+  let next = null;
+  if (series && number != null) {
+    next = (await db.allBooks())
+      .map((b) => ({ b, ...infoOf(b) }))
+      .filter((x) => !x.b.finished && x.number > number && seriesKey(x.series) === seriesKey(series))
+      .sort((x, y) => x.number - y.number)[0] || null;
+  }
+  if (state.book !== book) return;
+  state.next = next;
+  updateNextBtn();
+}
+
+function updateNextBtn() {
+  const { next, book } = state;
+  const btn = $('#nextBtn');
+  btn.hidden = !(next && isOpen() && spread(state.page).includes(book.pages));
+  if (next) btn.textContent = `${isReading(next.b) ? 'Reprendre' : 'Lire'} le tome ${numberText(next.number)}`;
+}
+
+function openNext() {
+  const { next } = state;
+  if (!next) return;
+  state.next = null; // a double tap opens it once
+  $('#nextBtn').hidden = true;
+  openReader(next.b.id, { fromReader: true });
 }
 
 function closeReader() {
@@ -612,10 +660,7 @@ function closeReader() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   readerEl.hidden = true;
   document.body.style.overflow = '';
-  state.tasks.forEach((t) => t.cancel());
-  state.tasks = [];
-  state.loading?.destroy();
-  state.pdf = state.book = state.loading = state.images = null;
+  releaseBook();
   renderLibrary();
   runSync();
 }
@@ -796,6 +841,7 @@ function updatePageUi(shown) {
   $('#dirBtnReader').textContent = rtl ? '← Manga' : 'Livre →';
   $('#dirBtnReader').classList.toggle('on', rtl);
   readerEl.classList.toggle('is-double', isDouble());
+  updateNextBtn();
 }
 
 // Saved at every page change, so nothing is lost if the app is closed.
@@ -827,6 +873,7 @@ function savePage(shown) {
 readerEl.addEventListener('click', (e) => {
   const action = e.target.closest('[data-action]')?.dataset.action;
   if (action === 'left' || action === 'right') stepToward(action);
+  else if (action === 'next-book') openNext();
   else if (action === 'close-reader') history.back();
   else if (!e.target.closest('.controls')) {
     // Click/tap on the left or right third turns the page that way; middle = show/hide buttons.
@@ -929,6 +976,7 @@ $('#editForm').addEventListener('submit', async (e) => {
   if (state.book?.id === editingId) {
     Object.assign(state.book, { title, series, number });
     $('#readerTitle').textContent = title;
+    findNext();
   }
   if (!syncDialog.hidden) await renderManageList();
   if ($('#reader').hidden) await renderLibrary();
@@ -1121,5 +1169,17 @@ renderLibrary();
 showSyncState();
 runSync();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // A new version is downloaded in the background. It shows at once if nothing has been
+  // touched yet, otherwise at the next start: never interrupt a reading or an import.
+  let touched = false;
+  for (const type of ['pointerdown', 'keydown', 'drop']) addEventListener(type, () => { touched = true; }, { capture: true, once: true });
+  const updating = Boolean(navigator.serviceWorker.controller); // false on the very first visit
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (updating && !touched) location.reload();
+  });
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) reg.update().catch(() => {});
+    });
+  }).catch(() => {});
 }

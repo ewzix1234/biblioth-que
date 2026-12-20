@@ -18,6 +18,8 @@ The owner is not a developer: answer in French, short, no jargon.
 - Dark mode by default, light mode available. Manga direction (right to left) is set per book.
 - Two page modes (button in the reader, remembered on the device): "one page" (default everywhere), which shows two pages only for a real double-page drawing, and "always two pages", paired as in the printed book (the detected drawings give the odd/even side; without any, the cover is alone).
 - The Manga/Livre button only changes which way the arrows go. Side by side, pages follow the direction found in the drawings, so the halves are never swapped.
+- Last page of a tome: a button opens the next one (first unfinished tome with a higher number in the same series). Nothing opens by itself.
+- The app starts from its offline copy at once, whatever the network. Updates download in the background and show immediately if nothing was touched yet, else at the next start.
 - Detection (`spreads.js`) was calibrated on Blue Lock tomes 21, 24 and 28. Raise `SPREADS_VERSION` when changing it: books are then re-analysed once when opened.
 
 ## Structure
@@ -27,7 +29,7 @@ The owner is not a developer: answer in French, short, no jargon.
 - `db.js`: IndexedDB (`books` = info, `files` = PDF Blob or list of image Blobs)
 - `sync.js`: Gist sync (the newest `updatedAt` wins per book)
 - `spreads.js`: detects drawings split across 2 images
-- `sw.js`: offline cache. **Bump `VERSION` on every update**, otherwise phones keep the old version.
+- `sw.js`: offline cache. **Bump `VERSION` on every update**, otherwise no device ever gets the change (files are served from the cache first). In local tests too: bump it, or unregister the worker and clear the caches.
 - `vendor/`: pdf.js 6.5 (legacy build), fflate 0.8.3 (CBZ)
 - `test-fixtures/` (not in git): sample CBZ, PDF and image files for tests
 
