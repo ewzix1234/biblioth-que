@@ -620,6 +620,10 @@ function releaseBook() {
   state.loading?.destroy();
   state.pdf = state.book = state.loading = state.images = state.next = null;
   $('#nextBtn').hidden = true;
+  clearTimeout(sharpenTimer);
+  fingers.clear();
+  zoom.key = '';
+  resetZoom();
 }
 
 /* ---- Last page: next tome of the series ---- */
@@ -776,7 +780,14 @@ async function showPage(n) {
   state.page = shown[0];
   updatePageUi(shown);
   savePage(shown);
+  await drawPages(shown);
+}
 
+// Draws the pages on screen. Same pages as before (zoom, resize): the zoom is kept
+// and the drawing gets sharper. Other pages: back to the normal size.
+async function drawPages(shown) {
+  const key = shown.join();
+  const scale = key === zoom.key ? zoom.s : 1;
   const token = ++state.token;
   state.tasks.forEach((t) => t.cancel());
   state.tasks = [];
@@ -791,7 +802,7 @@ async function showPage(n) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const ratio = pages.reduce((sum, p) => sum + p.w / p.h, 0);
     const cssH = Math.min(stage.clientHeight, stage.clientWidth / ratio);
-    let h = Math.min(cssH * dpr, ...pages.map((p) => p.maxH)); // images are never enlarged
+    let h = Math.min(cssH * dpr * scale, ...pages.map((p) => p.maxH)); // images are never enlarged
     h = Math.min(h, Math.sqrt(16e6 / ratio)); // stay under the iPhone canvas limit
 
     const off = document.createElement('canvas'); // draw off-screen, then swap: no flicker
@@ -814,6 +825,10 @@ async function showPage(n) {
     canvas.getContext('2d').drawImage(off, 0, 0);
     canvas.style.width = `${Math.floor(cssH * ratio)}px`;
     canvas.style.height = `${Math.floor(cssH)}px`;
+    if (key !== zoom.key) resetZoom();
+    zoom.key = key;
+    zoom.drawn = scale;
+    applyZoom();
   } catch (err) {
     if (err?.name !== 'RenderingCancelledException') console.error(err);
   } finally {
@@ -821,6 +836,109 @@ async function showPage(n) {
     clearTimeout(spinner);
     if (token === state.token) $('#pageLoading').hidden = true;
   }
+}
+
+/* ---- Zoom: two fingers (phone, trackpad), then move the page with one finger ---- */
+
+// s = size (1 = whole page), x/y = offset from the centre of the screen,
+// key = pages on screen, drawn = size the current drawing was made for.
+const zoom = { s: 1, x: 0, y: 0, key: '', drawn: 1 };
+const MAX_ZOOM = 5;
+const stageEl = $('#stage');
+
+function resetZoom() {
+  Object.assign(zoom, { s: 1, x: 0, y: 0 });
+  applyZoom();
+}
+
+// The page never leaves the screen: its edges stop at the edges of the screen.
+function applyZoom() {
+  const maxX = Math.max(0, (canvas.offsetWidth * zoom.s - stageEl.clientWidth) / 2);
+  const maxY = Math.max(0, (canvas.offsetHeight * zoom.s - stageEl.clientHeight) / 2);
+  zoom.x = Math.min(Math.max(zoom.x, -maxX), maxX);
+  zoom.y = Math.min(Math.max(zoom.y, -maxY), maxY);
+  canvas.style.transform = zoom.s === 1 ? '' : `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})`;
+}
+
+// Zooms by a factor, keeping the point under the fingers in place.
+function zoomAt(factor, clientX, clientY) {
+  const s = Math.min(Math.max(zoom.s * factor, 1), MAX_ZOOM);
+  const px = clientX - stageEl.clientWidth / 2;
+  const py = clientY - stageEl.clientHeight / 2;
+  zoom.x = px - (px - zoom.x) * (s / zoom.s);
+  zoom.y = py - (py - zoom.y) * (s / zoom.s);
+  zoom.s = s;
+  applyZoom();
+  sharpenSoon();
+}
+
+// Once the fingers stop, redraws the page with more detail.
+let sharpenTimer;
+function sharpenSoon() {
+  clearTimeout(sharpenTimer);
+  sharpenTimer = setTimeout(() => {
+    if (!isOpen() || fingers.size) return;
+    if (zoom.s < 1.1) resetZoom(); // nearly normal: a tap must turn the page again
+    const shown = spread(state.page);
+    if (shown.join() === zoom.key && zoom.s > zoom.drawn * 1.1) drawPages(shown);
+  }, 200);
+}
+
+const fingers = new Map(); // pointers touching the page
+let dragged = false; // the gesture in progress is a zoom or a move, not a tap
+let origin = null;
+
+stageEl.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (e.isPrimary) fingers.clear(); // a lost "finger up" must not block the next gesture
+  if (!fingers.size) { dragged = false; origin = { x: e.clientX, y: e.clientY }; }
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (fingers.size > 1) dragged = true;
+});
+
+window.addEventListener('pointermove', (e) => {
+  const was = fingers.get(e.pointerId);
+  if (!was) return;
+  const now = { x: e.clientX, y: e.clientY };
+  const other = [...fingers].find(([id]) => id !== e.pointerId)?.[1];
+  fingers.set(e.pointerId, now);
+  if (other) {
+    const before = Math.hypot(was.x - other.x, was.y - other.y);
+    const after = Math.hypot(now.x - other.x, now.y - other.y);
+    zoom.x += (now.x - was.x) / 2; // the page also follows the middle of the two fingers
+    zoom.y += (now.y - was.y) / 2;
+    if (before > 0) zoomAt(after / before, (now.x + other.x) / 2, (now.y + other.y) / 2);
+  } else if (zoom.s > 1) {
+    if (!dragged && Math.hypot(now.x - origin.x, now.y - origin.y) < 8) return; // still a tap
+    dragged = true;
+    zoom.x += now.x - was.x;
+    zoom.y += now.y - was.y;
+    applyZoom();
+  }
+});
+
+for (const type of ['pointerup', 'pointercancel']) {
+  window.addEventListener(type, (e) => {
+    if (fingers.delete(e.pointerId) && !fingers.size) sharpenSoon();
+  });
+}
+
+// Trackpad (Mac/PC): two fingers apart = zoom (sent as Ctrl + wheel), two fingers sliding = move.
+readerEl.addEventListener('wheel', (e) => {
+  if (e.ctrlKey) {
+    e.preventDefault(); // not the browser's own zoom
+    zoomAt(Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) * 0.01), e.clientX, e.clientY);
+  } else if (zoom.s > 1) {
+    e.preventDefault();
+    zoom.x -= e.deltaX;
+    zoom.y -= e.deltaY;
+    applyZoom();
+  }
+}, { passive: false });
+
+// iPhone: stops Safari from zooming the whole app, buttons included.
+if (navigator.maxTouchPoints > 0) {
+  readerEl.addEventListener('gesturestart', (e) => e.preventDefault());
 }
 
 function updatePageUi(shown) {
@@ -876,6 +994,8 @@ readerEl.addEventListener('click', (e) => {
   else if (action === 'next-book') openNext();
   else if (action === 'close-reader') history.back();
   else if (!e.target.closest('.controls')) {
+    if (dragged) { dragged = false; return; } // end of a zoom or a move
+    if (zoom.s > 1) return toggleUi(); // zoomed in: a tap never turns the page by mistake
     // Click/tap on the left or right third turns the page that way; middle = show/hide buttons.
     const x = e.clientX / readerEl.clientWidth;
     if (x < 0.33) stepToward('left');
@@ -1022,7 +1142,7 @@ function toggleUi() {
 let resizeTimer;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => { if (isOpen()) showPage(state.page); }, 150);
+  resizeTimer = setTimeout(() => { if (isOpen()) { resetZoom(); showPage(state.page); } }, 150);
 });
 
 /* ================= Sync between devices ================= */

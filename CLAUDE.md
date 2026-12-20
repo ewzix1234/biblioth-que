@@ -19,6 +19,7 @@ The owner is not a developer: answer in French, short, no jargon.
 - Two page modes (button in the reader, remembered on the device): "one page" (default everywhere), which shows two pages only for a real double-page drawing, and "always two pages", paired as in the printed book (the detected drawings give the odd/even side; without any, the cover is alone).
 - The Manga/Livre button only changes which way the arrows go. Side by side, pages follow the direction found in the drawings, so the halves are never swapped.
 - Last page of a tome: a button opens the next one (first unfinished tome with a higher number in the same series). Nothing opens by itself.
+- Zoom in the reader: two fingers (phone, or trackpad in Chrome), up to 5x, redrawn sharper once the fingers stop; one finger moves the page. While zoomed, a tap only shows/hides the buttons. Turning the page goes back to the normal size.
 - The app starts from its offline copy at once, whatever the network. Updates download in the background and show immediately if nothing was touched yet, else at the next start.
 - Detection (`spreads.js`) was calibrated on Blue Lock tomes 21, 24 and 28. Raise `SPREADS_VERSION` when changing it: books are then re-analysed once when opened.
 

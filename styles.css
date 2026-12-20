@@ -241,8 +241,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   overflow: hidden;
   user-select: none; -webkit-user-select: none;
 }
-.stage { position: absolute; inset: 0; display: grid; place-items: center; }
-.stage canvas { display: block; box-shadow: 0 0 24px rgba(0, 0, 0, .35); background: #fff; }
+.stage { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; touch-action: none; /* zoom handled in app.js */ }
+.stage canvas { display: block; will-change: transform; box-shadow: 0 0 24px rgba(0, 0, 0, .35); background: #fff; }
 
 .controls {
   position: absolute; left: 0; right: 0;
