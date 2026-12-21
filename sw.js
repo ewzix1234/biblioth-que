@@ -1,5 +1,5 @@
 // Keeps the app working offline. Bump VERSION after each update.
-const VERSION = 'v22';
+const VERSION = 'v24';
 const CACHE = `bibliotheque-${VERSION}`;
 const FILES = [
   './',
@@ -19,10 +19,12 @@ const FILES = [
 ];
 
 // The ?v= makes sure that all files come from this version, not from a server cache.
+const fetchFresh = (f) => fetch(`${f}?v=${VERSION}`, { cache: 'reload' });
+
 async function download() {
   const cache = await caches.open(CACHE);
   await Promise.all(FILES.map(async (f) => {
-    const res = await fetch(`${f}?v=${VERSION}`, { cache: 'reload' });
+    const res = await fetchFresh(f);
     if (!res.ok) throw new Error(`${f}: ${res.status}`);
     await cache.put(f, res);
   }));
@@ -35,7 +37,8 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      // Only ours: the owner's other apps live at the same address.
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('bibliotheque-') && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
@@ -45,9 +48,15 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  e.respondWith(
-    caches.open(CACHE)
-      .then((c) => c.match(e.request, { ignoreSearch: true }))
-      .then((hit) => hit || fetch(e.request)),
-  );
+  e.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    const hit = await cache.match(e.request, { ignoreSearch: true });
+    if (hit) return hit;
+    const name = (url.origin + url.pathname).slice(self.registration.scope.length) || './';
+    if (!FILES.includes(name)) return fetch(e.request);
+    // Offline copy erased (by another app at this address): build it all again.
+    const res = await fetchFresh(name);
+    if (name === './' && res.ok) e.waitUntil(download().catch(() => {}));
+    return res;
+  })());
 });

@@ -40,6 +40,13 @@ async function withRetry(task) {
   }
 }
 
+// Drops the current connection. Safari sometimes loses the images read through an old one.
+export async function reconnect() {
+  const old = dbPromise;
+  dbPromise = null;
+  try { (await old)?.close(); } catch { /* already closed */ }
+}
+
 const result = (req) => new Promise((resolve, reject) => {
   req.onsuccess = () => resolve(req.result);
   req.onerror = () => reject(req.error);
@@ -72,25 +79,59 @@ export const deleteBook = (id) => withRetry((db) => {
   return finished(tx);
 });
 
+// Frees the space of a book but keeps its cover, its info and its progress.
+export const removeFile = (id) => withRetry((db) => {
+  const tx = db.transaction(['books', 'files'], 'readwrite');
+  const books = tx.objectStore('books');
+  const get = books.get(id);
+  get.onsuccess = () => {
+    if (!get.result) return;
+    books.put({ ...get.result, removed: true });
+    tx.objectStore('files').delete(id);
+  };
+  return finished(tx);
+});
+
+// Puts the file of such a book back. Its progress is left as it was.
+export const restoreFile = (id, content, size) => withRetry((db) => {
+  const tx = db.transaction(['books', 'files'], 'readwrite');
+  const books = tx.objectStore('books');
+  const get = books.get(id);
+  get.onsuccess = () => {
+    if (!get.result) return;
+    books.put({ ...get.result, removed: false, size });
+    tx.objectStore('files').put(content, id);
+  };
+  return finished(tx);
+});
+
 // Fields shared between devices by the sync (see sync.js).
 export const SYNCED_FIELDS = ['title', 'series', 'number', 'page', 'finished', 'finishedAt', 'lastReadAt', 'rtl'];
 const listeners = new Set();
 export const onSyncedChange = (fn) => listeners.add(fn);
 
 // `fromSync` = the change comes from another device: keep its date, don't announce it.
-export async function updateBook(id, patch, { fromSync = false } = {}) {
+// `ifDate` = write only if the book was not changed here since that date. Returns true if written.
+export async function updateBook(id, patch, { fromSync = false, ifDate } = {}) {
   const synced = SYNCED_FIELDS.some((f) => f in patch);
   if (synced && !fromSync) patch = { ...patch, updatedAt: Date.now() };
-  await withRetry((db) => write(db, id, patch));
+  const written = await withRetry((db) => write(db, id, patch, ifDate));
   if (synced && !fromSync) listeners.forEach((fn) => fn());
+  return written;
 }
 
-function write(db, id, patch) {
+function write(db, id, patch, ifDate) {
   const tx = db.transaction('books', 'readwrite');
   const store = tx.objectStore('books');
   const get = store.get(id);
-  get.onsuccess = () => { if (get.result) store.put({ ...get.result, ...patch }); };
-  return finished(tx);
+  let written = false;
+  get.onsuccess = () => {
+    if (!get.result) return;
+    if (ifDate !== undefined && (get.result.updatedAt || 0) !== ifDate) return;
+    store.put({ ...get.result, ...patch });
+    written = true;
+  };
+  return finished(tx).then(() => written);
 }
 
 // Ask the browser not to clear our data when space runs low.

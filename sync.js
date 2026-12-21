@@ -24,6 +24,7 @@ export const sync = {
   status: 'off', // off | ok | busy | offline | error
   message: '',
   onStatus: null,
+  onChange: null, // called when another device brought something new
   get enabled() { return Boolean(store.token); },
   get lastSync() { return store.lastSync; },
 };
@@ -46,7 +47,10 @@ class SyncError extends Error {}
 async function api(url, options = {}) {
   let res;
   try {
-    res = await fetch(url, { ...options, headers: headers(), cache: 'no-store' });
+    res = await fetch(url, {
+      ...options, headers: headers(), cache: 'no-store',
+      signal: AbortSignal.timeout?.(20000), // a dead connection must not block the next syncs
+    });
   } catch {
     throw new SyncError('offline');
   }
@@ -113,10 +117,41 @@ const pickSynced = (b) => Object.fromEntries(
   [...db.SYNCED_FIELDS, 'pages', 'updatedAt'].filter((k) => b[k] !== undefined).map((k) => [k, b[k]]),
 );
 
+// What to do with a book known on both sides. b = this device, r = GitHub.
+// syncedAt = date of the version both had after the last sync, so we can tell who changed since.
+// Both changed: the furthest page wins. Otherwise a device opened with an old page
+// would send the other one back.
+function compare(b, r) {
+  const here = b.updatedAt || 0;
+  const there = r.updatedAt || 0;
+  if (here === there) return 'same';
+  if (b.syncedAt === undefined) return there > here ? 'take' : 'send'; // synced by an older version of the app
+  if (there === b.syncedAt) return 'send';
+  if (here === b.syncedAt && there > here) return 'take';
+  return 'both';
+}
+
+const PROGRESS = ['page', 'finished', 'finishedAt', 'lastReadAt'];
+const reached = (x) => (x.finished ? Infinity : x.page || 1);
+
+function mergeBoth(b, r) {
+  const last = (b.updatedAt || 0) > (r.updatedAt || 0) ? b : r;
+  const first = last === b ? r : b;
+  const ahead = reached(b) === reached(r) ? last : reached(b) > reached(r) ? b : r;
+  const out = {};
+  for (const k of db.SYNCED_FIELDS) {
+    const v = PROGRESS.includes(k) ? ahead[k] : last[k] ?? first[k];
+    if (v !== undefined) out[k] = v;
+  }
+  if (!ahead.finished) out.finished = false;
+  out.updatedAt = Math.max(Date.now(), last.updatedAt + 1);
+  return out;
+}
+
 let running = null;
 let again = false;
 
-// Pull, merge (the most recent change of each book wins), push. Returns true if
+// Pull, merge (see compare), push. Returns true if
 // something changed on this device.
 export function syncNow() {
   if (!sync.enabled) return Promise.resolve(false);
@@ -131,18 +166,30 @@ export function syncNow() {
       const remote = await readRemote(gist);
       const merged = { ...remote.books };
       let changedThere = !gist;
+      const agreed = []; // [book, date] both sides will have once this sync is done
 
       for (const b of books) {
         if (!b.key) continue;
         const r = remote.books[b.key];
-        if (r && (r.updatedAt || 0) > (b.updatedAt || 0)) {
-          // The other device has newer progress for this book.
+        const todo = r ? compare(b, r) : 'send';
+        // Never over a page turned here during this sync: the next sync will deal with it.
+        const ifDate = b.updatedAt || 0;
+        if (todo === 'take') {
           const patch = Object.fromEntries(db.SYNCED_FIELDS.filter((k) => k in r).map((k) => [k, r[k]]));
-          await db.updateBook(b.id, { ...patch, updatedAt: r.updatedAt }, { fromSync: true });
+          if (!await db.updateBook(b.id, { ...patch, updatedAt: r.updatedAt, syncedAt: r.updatedAt }, { fromSync: true, ifDate })) { again = true; continue; }
           changedHere = true;
-        } else if (!r || (b.updatedAt || 0) > (r.updatedAt || 0)) {
-          merged[b.key] = pickSynced(b);
-          changedThere = true;
+        } else if (todo === 'both') {
+          const both = mergeBoth(b, r);
+          if (!await db.updateBook(b.id, both, { fromSync: true, ifDate })) { again = true; continue; }
+          merged[b.key] = { ...pickSynced(b), ...both };
+          agreed.push([b, both.updatedAt]);
+          changedHere = changedThere = true;
+        } else {
+          agreed.push([b, ifDate]);
+          if (todo === 'send') {
+            merged[b.key] = pickSynced(b);
+            changedThere = true;
+          }
         }
       }
 
@@ -157,6 +204,9 @@ export function syncNow() {
           : await api(API, { method: 'POST', body });
         store.gistId = saved.id;
       }
+      for (const [b, date] of agreed) {
+        if (b.syncedAt !== date) await db.updateBook(b.id, { syncedAt: date }, { fromSync: true });
+      }
       store.lastSync = Date.now();
       setStatus('ok');
     } catch (err) {
@@ -166,6 +216,7 @@ export function syncNow() {
     } finally {
       running = null;
     }
+    if (changedHere) sync.onChange?.();
     if (again) { again = false; changedHere = (await syncNow()) || changedHere; }
     return changedHere;
   })();

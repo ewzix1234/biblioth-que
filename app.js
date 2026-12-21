@@ -7,7 +7,7 @@ import { unzip } from './vendor/fflate.mjs';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs', import.meta.url).href;
 
 const $ = (sel) => document.querySelector(sel);
-const coverUrls = new Map(); // book id -> object URL of its cover
+const coverUrls = new Map(); // book id -> its cover, ready to show
 
 /* ================= Theme ================= */
 
@@ -20,7 +20,6 @@ $('#themeBtn').addEventListener('click', () => {
 
 /* ================= Library ================= */
 
-// A book is "in progress" once opened and not finished.
 // "En cours" = started and not finished. Going back to page 1 takes a book out of it.
 const isReading = (b) => !b.finished && b.page > 1;
 
@@ -55,8 +54,8 @@ async function renderLibrary() {
   $('#readingRow').replaceChildren(...reading.map((b) => bookCard(b, { resume: true })));
   $('#readingSection').hidden = reading.length === 0;
 
-  // One row per series with the tomes still to read, in order; books without a series go
-  // last. Finished books leave their series for the "Terminés" row at the bottom.
+  // One row per series with the tomes not started yet, in order; books without a series go
+  // last. Tomes being read are only in "En cours", finished books leave their series for the "Terminés" row at the bottom.
   const groups = new Map();
   for (const b of books) {
     const { series, number } = infoOf(b);
@@ -65,7 +64,7 @@ async function renderLibrary() {
     const g = groups.get(key);
     g.total++;
     if (b.finished) g.read++;
-    else g.items.push({ b, number, series });
+    else if (!isReading(b)) g.items.push({ b, number, series });
   }
   const keys = [...groups.keys()].filter((k) => groups.get(k).items.length)
     .sort((a, b) => (a === '') - (b === '') || collator.compare(groups.get(a).items[0].series, groups.get(b).items[0].series));
@@ -103,19 +102,55 @@ function rowSection(name, countText, cards) {
   return section;
 }
 
+// Covers are kept as text (data URL): Safari loses images read from its storage when the app
+// stays open for long, and shows a blue "?" instead.
+function showCover(img, book) {
+  const known = coverUrls.get(book.id);
+  if (known) img.src = known;
+  else loadCover(book).then((url) => { if (url) img.src = url; });
+}
+
+async function loadCover(book) {
+  const tries = [
+    () => toDataUrl(book.cover),
+    async () => { await db.reconnect(); return toDataUrl((await db.getBook(book.id)).cover); },
+    async () => { // cover really lost: make it again from the first page
+      const file = await db.getFile(book.id);
+      if (!Array.isArray(file)) return '';
+      const cover = await coverFromImage(file[0]);
+      await db.updateBook(book.id, { cover });
+      return toDataUrl(cover);
+    },
+  ];
+  for (const attempt of tries) {
+    try {
+      const url = await attempt();
+      if (url) { coverUrls.set(book.id, url); return url; }
+    } catch { /* next try */ }
+  }
+  return '';
+}
+
+const toDataUrl = (blob) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result);
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(blob);
+});
+
 function bookCard(book, { resume: withResume = false, short = false, number = null } = {}) {
-  if (!coverUrls.has(book.id) && book.cover) coverUrls.set(book.id, URL.createObjectURL(book.cover));
   const card = document.createElement('button');
   card.type = 'button';
   card.className = 'card';
   card.dataset.id = book.id;
+  card.classList.toggle('removed', Boolean(book.removed));
   const pct = book.pages > 1 ? Math.round(((book.page || 1) - 1) / (book.pages - 1) * 100) : 100;
 
   const cover = document.createElement('div');
   cover.className = 'cover';
   const img = document.createElement('img');
   img.alt = '';
-  img.src = coverUrls.get(book.id) || '';
+  showCover(img, book);
   cover.append(img);
 
   if (book.finished) {
@@ -145,7 +180,8 @@ function bookCard(book, { resume: withResume = false, short = false, number = nu
   if (short) card.title = book.title;
   const sub = document.createElement('p');
   sub.className = 'card-sub';
-  sub.textContent = book.finished ? `Lu · ${book.pages} pages`
+  sub.textContent = book.removed ? `${book.finished ? 'Lu · ' : ''}fichier supprimé`
+    : book.finished ? `Lu · ${book.pages} pages`
     : isReading(book) ? `Page ${book.page} / ${book.pages}` : `${book.pages} pages`;
 
   card.append(title, sub);
@@ -376,23 +412,30 @@ async function savePages(pages, { title, series, number }, label = '', firstName
     throw new Error(`La première image${firstName ? ` (« ${firstName} »)` : ''} est illisible.`);
   }
   const key = await keyOf(pages[0], pages.length);
-  await ensureNew(key);
+  const size = pages.reduce((s, p) => s + p.size, 0);
+  if (await putBack(key, pages, size)) return;
 
   progress(`${label}Enregistrement…`, 0.95);
   const now = Date.now();
   await db.addBook({
     id: newId(), type: 'images', title, series, number, pages: pages.length, page: 1, cover,
-    size: pages.reduce((s, p) => s + p.size, 0), addedAt: now, lastReadAt: 0, key,
+    size, addedAt: now, lastReadAt: 0, key, syncedAt: 0,
   }, pages);
   await renderLibrary();
   runSync(); // picks up the progress made on another device, if any
 }
 
 // The same tome added twice would show twice: refuse it with a clear message.
-async function ensureNew(key) {
-  if (!key) return;
-  const twin = (await db.allBooks()).find((b) => b.key === key);
-  if (twin) throw new Error(`Ce tome est déjà dans ta bibliothèque (« ${twin.title} »).`);
+// If only its cover was kept, its file is put back (returns true) and its progress stays.
+async function putBack(key, content, size) {
+  const twin = key && (await db.allBooks()).find((b) => b.key === key);
+  if (!twin) return false;
+  if (twin.removed) {
+    await db.restoreFile(twin.id, content, size);
+    await renderLibrary();
+    return true;
+  }
+  throw new Error(`Ce tome est déjà dans ta bibliothèque (« ${twin.title} »).`);
 }
 
 // Fingerprint used by the sync to recognise the same book on another device.
@@ -502,12 +545,12 @@ async function importPdf(bytes, nameHint, label = '') {
     const cover = await renderCover(pdf);
 
     const key = await keyOf(blob, pages);
-    await ensureNew(key);
+    if (await putBack(key, blob, blob.size)) return;
     progress(`${label}Enregistrement…`, 0.95);
     const now = Date.now();
     await db.addBook({
       id: newId(), type: 'pdf', title, ...parseSeries(title), pages, page: 1, cover, size: blob.size,
-      addedAt: now, lastReadAt: 0, key,
+      addedAt: now, lastReadAt: 0, key, syncedAt: 0,
     }, blob);
   } finally {
     task.destroy();
@@ -572,9 +615,20 @@ const state = {
   tasks: [], token: 0, groupOf: [], groupKey: null, next: null,
 };
 
+// Only the cover was kept: offer to put the file back.
+async function askFileBack(book) {
+  const ok = await ask({
+    title: `« ${book.title} » n'est plus sur cet appareil`,
+    text: 'Tu as supprimé son fichier pour gagner de la place. Pour le relire, choisis à nouveau son fichier.',
+    ok: 'Choisir le fichier',
+  });
+  if (ok) $('#fileInput').click();
+}
+
 // fromReader: the reader is already open (next tome), so it must not add a history step.
 async function openReader(id, { fromReader = false } = {}) {
   const book = await db.getBook(id);
+  if (book?.removed) return askFileBack(book);
   const file = await db.getFile(id);
   if (!book || !file) return fail('Cette lecture est introuvable sur cet appareil.');
   if (fromReader && readerEl.hidden) return; // closed meanwhile
@@ -606,9 +660,11 @@ async function openReader(id, { fromReader = false } = {}) {
     }
   }
   state.groupKey = null;
-  showPage(state.page);
+  // Opening is not reading: nothing is saved until a page is turned, so an old page opened
+  // here never replaces a newer one coming from another device.
+  showPage(state.page, { save: spread(state.page).length === book.pages });
   findNext();
-  db.updateBook(id, { lastReadAt: Date.now() });
+  keepScreenOn();
   detectSpreads(book);
 }
 
@@ -620,6 +676,7 @@ function releaseBook() {
   state.loading?.destroy();
   state.pdf = state.book = state.loading = state.images = state.next = null;
   $('#nextBtn').hidden = true;
+  letScreenSleep();
   clearTimeout(sharpenTimer);
   fingers.clear();
   zoom.key = '';
@@ -636,7 +693,7 @@ async function findNext() {
   if (series && number != null) {
     next = (await db.allBooks())
       .map((b) => ({ b, ...infoOf(b) }))
-      .filter((x) => !x.b.finished && x.number > number && seriesKey(x.series) === seriesKey(series))
+      .filter((x) => !x.b.finished && !x.b.removed && x.number > number && seriesKey(x.series) === seriesKey(series))
       .sort((x, y) => x.number - y.number)[0] || null;
   }
   if (state.book !== book) return;
@@ -707,7 +764,7 @@ async function detectSpreads(book) {
     if (state.book !== book) return; // reader closed meanwhile
     book.spreads = found;
     await db.updateBook(book.id, { spreads: found });
-    showPage(state.page);
+    showPage(state.page, { save: false });
   } catch (err) {
     console.error(err);
   }
@@ -746,10 +803,24 @@ $('#layoutBtn').addEventListener('click', () => {
   showPage(state.page);
 });
 
+// Safari may lose the images of a book left open for long: read them again from the storage.
+async function openImage(n) {
+  const { book } = state;
+  try {
+    return await createImageBitmap(state.images[n - 1]);
+  } catch (err) {
+    await db.reconnect();
+    const file = await db.getFile(book.id);
+    if (state.book !== book || !file) throw err;
+    state.images = file;
+    return createImageBitmap(file[n - 1]);
+  }
+}
+
 // Loads one page (PDF page or image) and returns its size and a way to draw it.
 async function loadPage(n) {
   if (state.images) {
-    const bmp = await createImageBitmap(state.images[n - 1]);
+    const bmp = await openImage(n);
     return {
       w: bmp.width, h: bmp.height, maxH: bmp.height,
       draw: async (ctx, x, w, h) => { ctx.drawImage(bmp, x, 0, w, h); },
@@ -773,13 +844,16 @@ async function loadPage(n) {
   };
 }
 
-async function showPage(n) {
+async function showPage(n, { save = true } = {}) {
   if (!isOpen()) return;
   n = Math.min(Math.max(n, 1), state.book.pages);
   const shown = spread(n);
   state.page = shown[0];
   updatePageUi(shown);
-  savePage(shown);
+  if (save) {
+    savePage(shown);
+    keepScreenOn();
+  }
   await drawPages(shown);
 }
 
@@ -936,10 +1010,16 @@ readerEl.addEventListener('wheel', (e) => {
   }
 }, { passive: false });
 
-// iPhone: stops Safari from zooming the whole app, buttons included.
-if (navigator.maxTouchPoints > 0) {
-  readerEl.addEventListener('gesturestart', (e) => e.preventDefault());
-}
+// Safari has its own events for two fingers. On iPhone they are only blocked (they would zoom
+// the whole app, buttons included; the pointers above do the work). On a Mac they do the zoom.
+let gestureScale = 1;
+readerEl.addEventListener('gesturestart', (e) => { e.preventDefault(); gestureScale = 1; });
+readerEl.addEventListener('gesturechange', (e) => {
+  e.preventDefault();
+  if (navigator.maxTouchPoints > 0) return;
+  zoomAt(e.scale / gestureScale, e.clientX, e.clientY);
+  gestureScale = e.scale;
+});
 
 function updatePageUi(shown) {
   const total = state.book.pages;
@@ -984,6 +1064,27 @@ function savePage(shown) {
       ? "Plus de place sur cet appareil : la page n'a pas été sauvegardée. Supprime des tomes déjà lus dans Réglages."
       : "La page n'a pas pu être sauvegardée. Ferme et rouvre l'appli, puis réessaie.");
   });
+}
+
+/* ---- Screen kept on while reading ---- */
+
+// Renewed at each page; after 10 minutes on the same page the screen may turn off again.
+let screenLock = null;
+let screenTimer;
+async function keepScreenOn() {
+  clearTimeout(screenTimer);
+  screenTimer = setTimeout(letScreenSleep, 10 * 60000);
+  if (!navigator.wakeLock || (screenLock && !screenLock.released)) return;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (readerEl.hidden || (screenLock && !screenLock.released)) lock.release();
+    else screenLock = lock;
+  } catch { /* refused (low battery, app hidden): the screen turns off as usual */ }
+}
+function letScreenSleep() {
+  clearTimeout(screenTimer);
+  screenLock?.release().catch(() => {});
+  screenLock = null;
 }
 
 /* ---- Turning pages: buttons, click on the sides, keyboard ---- */
@@ -1142,15 +1243,26 @@ function toggleUi() {
 let resizeTimer;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => { if (isOpen()) { resetZoom(); showPage(state.page); } }, 150);
+  resizeTimer = setTimeout(() => { if (isOpen()) { resetZoom(); showPage(state.page, { save: false }); } }, 150);
 });
 
 /* ================= Sync between devices ================= */
 
-// Syncs, then refreshes the library if another device brought newer progress.
-async function runSync() {
-  if (await syncNow() && readerEl.hidden) renderLibrary();
-}
+const runSync = () => syncNow();
+
+// Another device brought something newer: refresh the library, or go to its page in the open book.
+sync.onChange = async () => {
+  if (readerEl.hidden) return renderLibrary();
+  const open = state.book;
+  const fresh = open && await db.getBook(open.id);
+  if (!fresh || state.book !== open || !isOpen()) return;
+  const { page } = open;
+  for (const k of db.SYNCED_FIELDS) if (k in fresh) open[k] = fresh[k];
+  $('#readerTitle').textContent = open.title;
+  if (open.page === page || spread(state.page).includes(open.page)) return;
+  await showPage(open.page, { save: false });
+  done(`Page ${open.page} : reprise de ton autre appareil.`);
+};
 
 const syncDialog = $('#syncDialog');
 
@@ -1191,22 +1303,27 @@ const sizeText = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} Go` : `
 async function renderManageList() {
   const books = (await db.allBooks()).sort((a, b) => a.title.localeCompare(b.title, 'fr', { numeric: true }));
   const list = $('#manageList');
+  const size = (all) => all.reduce((s, b) => s + (b.size || 0), 0);
+  const here = books.filter((b) => !b.removed);
+  const read = here.filter((b) => b.finished);
+  $('#spaceUsed').textContent = here.length ? `Place utilisée : ${sizeText(size(here))}` : '';
+  $('#freeBtn').hidden = !read.length;
+  $('#freeBtn').textContent = `Supprimer les tomes terminés (${sizeText(size(read))})`;
   if (!books.length) {
     list.innerHTML = '<li class="manage-empty">Aucune lecture.</li>';
     return;
   }
   list.replaceChildren(...books.map((b) => {
-    if (!coverUrls.has(b.id) && b.cover) coverUrls.set(b.id, URL.createObjectURL(b.cover));
     const li = document.createElement('li');
     const img = document.createElement('img');
     img.alt = '';
-    img.src = coverUrls.get(b.id) || '';
+    showCover(img, b);
     const info = document.createElement('div');
     info.className = 'info';
     const name = document.createElement('b');
     name.textContent = b.title;
     const meta = document.createElement('small');
-    meta.textContent = `${b.pages} pages · ${sizeText(b.size || 0)}`;
+    meta.textContent = b.removed ? 'Fichier supprimé, couverture gardée' : `${b.pages} pages · ${sizeText(b.size || 0)}`;
     info.append(name, meta);
     const del = document.createElement('button');
     del.type = 'button';
@@ -1232,7 +1349,12 @@ $('#manageList').addEventListener('click', async (e) => {
   if (!btn) return;
   const book = await db.getBook(btn.dataset.id);
   if (!book) return;
-  const ok = await ask({
+  if (book.finished && !book.removed) return freeSpace([book]);
+  const ok = await ask(book.removed ? {
+    title: `Retirer « ${book.title} » ?`,
+    text: 'Sa couverture disparaîtra aussi de cet appareil. Ta progression reste dans la synchro.',
+    ok: 'Retirer', danger: true,
+  } : {
     title: `Supprimer « ${book.title} » ?`,
     text: 'Le tome sera effacé de cet appareil et ne pourra pas être récupéré ici : il faudra le rajouter. Ta progression reste dans la synchro.',
     ok: 'Supprimer', danger: true,
@@ -1243,10 +1365,38 @@ $('#manageList').addEventListener('click', async (e) => {
   } catch {
     return fail("La suppression n'a pas marché. Réessaie.");
   }
-  if (coverUrls.has(book.id)) { URL.revokeObjectURL(coverUrls.get(book.id)); coverUrls.delete(book.id); }
+  coverUrls.delete(book.id);
   await renderManageList();
   await renderLibrary();
 });
+
+// Finished tomes: only the file goes, the cover stays in "Terminés".
+async function freeSpace(books) {
+  const one = books.length === 1;
+  const ok = await ask({
+    title: one ? `Supprimer le fichier de « ${books[0].title} » ?` : `Supprimer les fichiers de ${books.length} tomes terminés ?`,
+    text: `${one ? 'Sa couverture reste' : 'Leurs couvertures restent'} dans « Terminés ». Pour ${one ? 'le' : 'les'} relire, il faudra rajouter ${one ? 'son fichier' : 'les fichiers'}.`,
+    ok: 'Supprimer', danger: true,
+  });
+  if (!ok) return;
+  try {
+    for (const b of books) {
+      if (!b.key) { // needed to recognise the tome when it is added again
+        const file = await db.getFile(b.id);
+        await db.updateBook(b.id, { key: await fingerprint(Array.isArray(file) ? file[0] : file, b.pages) });
+      }
+      await db.removeFile(b.id);
+    }
+  } catch {
+    fail("La suppression n'a pas marché. Réessaie.");
+  }
+  await renderManageList();
+  await renderLibrary();
+}
+$('#freeBtn').addEventListener('click', async () => {
+  freeSpace((await db.allBooks()).filter((b) => b.finished && !b.removed));
+});
+
 syncDialog.addEventListener('click', (e) => {
   if (e.target.closest('[data-action=close-sync]')) syncDialog.hidden = true;
 });
@@ -1256,14 +1406,13 @@ $('#syncForm').addEventListener('submit', async (e) => {
   const token = $('#syncToken').value.trim();
   if (!token) return $('#syncToken').focus();
   $('#syncToken').value = '';
-  const changed = await connect(token);
+  await connect(token);
   if (sync.status === 'error') {
     const msg = sync.message;
     disconnect();
     showSyncState();
     return fail(msg);
   }
-  if (changed) renderLibrary();
   showSyncState();
 });
 
@@ -1279,7 +1428,10 @@ $('#syncOffBtn').addEventListener('click', async () => {
 });
 
 // Sync when the app comes back on screen and when it is left (page closed, app switched).
-document.addEventListener('visibilitychange', () => { runSync(); });
+document.addEventListener('visibilitychange', () => {
+  runSync();
+  if (!document.hidden && isOpen()) keepScreenOn(); // released by the browser while hidden
+});
 window.addEventListener('online', () => { runSync(); });
 
 /* ================= Start ================= */
